@@ -26,3 +26,17 @@ export function toChatMessages(records: WhatsAppHistoryRecord[]): ChatMessage[] 
     };
   });
 }
+
+/** Pixels from the end that still count as "reading the latest messages". */
+const NEAR_BOTTOM_PX = 80;
+
+/**
+ * Whether the history should scroll to the newest message: always on the first load, and on new
+ * messages only when the reader is already at the end (never pull a reader away from older ones).
+ */
+export function shouldStickToBottom({ previousCount, count, distanceFromBottom }: {
+  previousCount: number; count: number; distanceFromBottom: number;
+}): boolean {
+  if (previousCount === 0) return count > 0;
+  return count > previousCount && distanceFromBottom <= NEAR_BOTTOM_PX;
+}

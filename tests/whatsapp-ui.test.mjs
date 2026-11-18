@@ -283,3 +283,11 @@ test('S1 WhatsApp history shows the conversation or an empty state', async () =>
   const empty = render(WhatsAppHistory, { messages: [] });
   assert.ok(text(empty).includes('Aún no hay mensajes de WhatsApp en esta oportunidad.'));
 });
+
+test('S1 history opens at the newest message and follows new ones only when the reader is at the end', async () => {
+  const { shouldStickToBottom } = await import('../lib/whatsapp/history.ts');
+  assert.equal(shouldStickToBottom({ previousCount: 0, count: 20, distanceFromBottom: 900 }), true, 'first load opens at the newest message');
+  assert.equal(shouldStickToBottom({ previousCount: 20, count: 21, distanceFromBottom: 10 }), true, 'a new message follows a reader at the end');
+  assert.equal(shouldStickToBottom({ previousCount: 20, count: 21, distanceFromBottom: 400 }), false, 'a reader scrolled up stays where they are');
+  assert.equal(shouldStickToBottom({ previousCount: 20, count: 20, distanceFromBottom: 10 }), false, 'a refresh with no new message does not move the view');
+});
