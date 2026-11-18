@@ -40,3 +40,22 @@ export function shouldStickToBottom({ previousCount, count, distanceFromBottom }
   if (previousCount === 0) return count > 0;
   return count > previousCount && distanceFromBottom <= NEAR_BOTTOM_PX;
 }
+
+/** How long a sent message is re-read quickly while waiting for the bot's `message.new`. */
+export const CONFIRMATION_WINDOW_MS = 120_000;
+
+/**
+ * Stored messages plus the ones the bot accepted but has not echoed yet. A pending message
+ * disappears from this list the moment the stored copy with the same `message_id` arrives.
+ */
+export function mergePending(stored: WhatsAppHistoryRecord[], pending: WhatsAppHistoryRecord[]): WhatsAppHistoryRecord[] {
+  const known = new Set(stored.map((record) => record.message_id));
+  const waiting = pending.filter((record) => !known.has(record.message_id));
+  return waiting.length ? [...stored, ...waiting] : stored;
+}
+
+/** True while some pending message is unconfirmed and still inside the confirmation window. */
+export function awaitsConfirmation(stored: WhatsAppHistoryRecord[], pending: WhatsAppHistoryRecord[], now: number): boolean {
+  const known = new Set(stored.map((record) => record.message_id));
+  return pending.some((record) => !known.has(record.message_id) && now - Date.parse(record.sent_at) < CONFIRMATION_WINDOW_MS);
+}

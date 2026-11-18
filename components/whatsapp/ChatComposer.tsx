@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import type { WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
 import { Button } from '../ui/crm';
 
 const MAX_LENGTH = 4096;
@@ -14,7 +15,7 @@ const ERRORS: Record<string, string> = {
 };
 
 /** Sends plain text. The same client message ID is reused until the send succeeds, so a retry never duplicates. */
-export function ChatComposer({ opportunityId, onSent }: { opportunityId: string; onSent?: () => void }) {
+export function ChatComposer({ opportunityId, sellerName, onSent }: { opportunityId: string; sellerName?: string | null; onSent?: (message: WhatsAppHistoryRecord) => void }) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -34,9 +35,10 @@ export function ChatComposer({ opportunityId, onSent }: { opportunityId: string;
       });
       const body = await response.json().catch(() => null) as Record<string, unknown> | null;
       if (response.ok && body?.result === 'sent') {
+        const sentText = text;
         setText('');
         setPendingId(null);
-        onSent?.();
+        onSent?.({ message_id: body.message_id as string, direction: 'outbound', sender: 'seller', text: sentText, sent_at: new Date().toISOString(), crm_seller_id: null, seller_name: sellerName ?? null });
       } else {
         const code = body && typeof body.error === 'string' ? body.error : 'send_failed';
         // A refused text can be edited: a new text needs a new client message ID.

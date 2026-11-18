@@ -291,3 +291,39 @@ test('S1 history opens at the newest message and follows new ones only when the 
   assert.equal(shouldStickToBottom({ previousCount: 20, count: 21, distanceFromBottom: 400 }), false, 'a reader scrolled up stays where they are');
   assert.equal(shouldStickToBottom({ previousCount: 20, count: 20, distanceFromBottom: 10 }), false, 'a refresh with no new message does not move the view');
 });
+
+test('a sent message shows at once and is replaced by its stored copy, never twice', async () => {
+  const { mergePending, awaitsConfirmation, CONFIRMATION_WINDOW_MS } = await import('../lib/whatsapp/history.ts');
+  const record = (message_id, sent_at) => ({ message_id, direction: 'outbound', sender: 'seller', text: 'Hola', sent_at, crm_seller_id: null, seller_name: null });
+  const stored = [record('wa-1', '2026-11-18T18:00:00.000Z')];
+  const pending = [record('wa-2', '2026-11-18T18:05:00.000Z')];
+  assert.deepEqual(mergePending(stored, pending).map(r => r.message_id), ['wa-1', 'wa-2'], 'unconfirmed message is shown after the stored ones');
+  assert.deepEqual(mergePending([...stored, record('wa-2', '2026-11-18T18:05:01.000Z')], pending).map(r => r.message_id), ['wa-1', 'wa-2'], 'stored copy replaces the pending one');
+  assert.equal(mergePending(stored, []), stored, 'nothing pending keeps the same list');
+  const sentAt = Date.parse(pending[0].sent_at);
+  assert.equal(awaitsConfirmation(stored, pending, sentAt + 5000), true, 'keeps re-reading while unconfirmed');
+  assert.equal(awaitsConfirmation([...stored, record('wa-2', pending[0].sent_at)], pending, sentAt + 5000), false, 'stops once stored');
+  assert.equal(awaitsConfirmation(stored, pending, sentAt + CONFIRMATION_WINDOW_MS), false, 'stops after the window');
+});
+
+test('chat signals subscribe to the private opportunity topic, re-read on each broadcast and clean up', async () => {
+  const { watchChatSignals, chatSignalTopic } = await import('../lib/whatsapp/chat-signal.ts');
+  const calls = []; let handler;
+  const channel = { on(type, filter, cb) { calls.push(['on', type, filter.event]); handler = cb; return channel; }, subscribe() { calls.push(['subscribe']); return channel; } };
+  const client = { realtime: { setAuth: async () => { calls.push(['setAuth']); } }, channel: (name, options) => { calls.push(['channel', name, options.config.private]); return channel; }, removeChannel: (c) => { calls.push(['remove', c === channel]); } };
+  let signals = 0;
+  const stop = watchChatSignals(client, 'opp-1', () => { signals += 1; });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(calls, [['setAuth'], ['channel', 'whatsapp:opp:opp-1', true], ['on', 'broadcast', 'message'], ['subscribe']], 'authenticates, then joins the private topic');
+  assert.equal(chatSignalTopic('opp-1'), 'whatsapp:opp:opp-1');
+  handler(); handler();
+  assert.equal(signals, 2);
+  stop();
+  assert.deepEqual(calls.at(-1), ['remove', true]);
+  // Closing before the channel exists never leaves a subscription behind.
+  const early = []; const late = watchChatSignals({ channel: () => { early.push('channel'); return channel; }, removeChannel: () => early.push('remove') }, 'opp-2', () => {});
+  late(); await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(early, []);
+  // Realtime failures never break the view.
+  assert.doesNotThrow(() => watchChatSignals({ channel: () => { throw new Error('down'); }, removeChannel: () => {} }, 'opp-3', () => {})());
+});
