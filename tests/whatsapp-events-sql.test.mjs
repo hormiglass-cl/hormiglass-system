@@ -14,9 +14,19 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
   const args = ['-X', '-h', scratch, '-p', port, '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
   let started = false;
   try {
-    execFileSync('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale'], opts);
+    execFileSync('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale', '--encoding=UTF8'], opts);
     execFileSync('pg_ctl', ['-D', data, '-l', join(scratch, 'postgres.log'), '-o', `-k ${scratch} -p ${port} -c listen_addresses=''`, '-w', 'start'], opts); started = true;
-    for (const path of ['tests/fixtures/whatsapp-events-schema.sql', 'supabase/migrations/20261104120000_whatsapp_events_receiver.sql', 'supabase/migrations/20261104130000_whatsapp_events_v1_1.sql', 'supabase/tests/whatsapp_events_receiver.sql', 'supabase/migrations/20261111160000_whatsapp_events_v1_2.sql', 'supabase/tests/whatsapp_events_v1_1.sql', 'supabase/tests/whatsapp_events_v1_2.sql', 'supabase/migrations/20261111170000_whatsapp_lead_panel.sql', 'supabase/tests/whatsapp_lead_panel.sql', 'supabase/migrations/20261115120000_whatsapp_chat_commands.sql', 'supabase/tests/whatsapp_chat_commands.sql', 'supabase/migrations/20261118130000_whatsapp_opportunity_messages.sql', 'supabase/tests/whatsapp_opportunity_messages.sql'])execFileSync('psql', [...args, '-f', resolve(path)], opts);
+    for (const path of ['tests/fixtures/whatsapp-events-schema.sql', 'supabase/migrations/20261104120000_whatsapp_events_receiver.sql', 'supabase/migrations/20261104130000_whatsapp_events_v1_1.sql', 'supabase/tests/whatsapp_events_receiver.sql', 'supabase/migrations/20261111160000_whatsapp_events_v1_2.sql', 'supabase/tests/whatsapp_events_v1_1.sql', 'supabase/tests/whatsapp_events_v1_2.sql', 'supabase/migrations/20261111170000_whatsapp_lead_panel.sql', 'supabase/tests/whatsapp_lead_panel.sql', 'supabase/migrations/20261115120000_whatsapp_chat_commands.sql', 'supabase/tests/whatsapp_chat_commands.sql', 'supabase/migrations/20261118130000_whatsapp_opportunity_messages.sql', 'supabase/tests/whatsapp_opportunity_messages.sql', 'supabase/migrations/20261118140000_whatsapp_message_send_prepare.sql', 'supabase/tests/whatsapp_message_send_prepare.sql'])execFileSync('psql', [...args, '-f', resolve(path)], opts);
+    // T2a: concurrent initial calls share one immutable intent and one server event.
+    // Resolve the opportunity outside the client role: lead links remain private.
+    const sendOp = execFileSync('psql', [...args, '-At', '-c', "SELECT opportunity_id FROM whatsapp_lead_links WHERE conversation_id='chat-cmd'"], opts).trim();
+    const concurrentSQL = `SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claim.sub='50000000-0000-4000-8000-000000000001'; SELECT public.whatsapp_message_send_prepare('${sendOp}'::uuid,'60000000-0000-4000-8000-000000000099','concurrent');`;
+    const sendCalls = await Promise.all([1, 2, 3].map(() => run('psql', [...args, '-At', '-c', concurrentSQL], opts)));
+    const intents = sendCalls.map(o => JSON.parse(o.stdout.split('\n').find(line => line.startsWith('{'))));
+    assert.equal(new Set(intents.map(x => x.event_id)).size, 1, 'same client message ID creates one server event');
+    assert.equal(new Set(intents.map(x => x.body)).size, 1, 'concurrent retries return exact serialized bytes');
+    assert.equal(intents.filter(x => !x.reused).length, 1, 'only one initial preparation');
+    assert.equal(execFileSync('psql', [...args, '-At', '-c', "SELECT count(*) FROM whatsapp_message_send_intents WHERE client_message_id='60000000-0000-4000-8000-000000000099'"], opts).trim(), '1');
     const event = (eid, lid = 'race-lead') => ({ schema_version: 1, event_id: eid, type: 'lead.qualified', conversation_id: 'race-chat', data: { lead_id: lid, revision: 1, phone: '+56988888888', name: 'Race', rut: 'race-rut', crm_seller_id: '10000000-0000-4000-8000-000000000001', title: 'Race', requirement: 'Glass' } });
     const query = e => `SET ROLE service_role; SELECT whatsapp_receive_event('${JSON.stringify(e)}'::jsonb,repeat(md5('${JSON.stringify(e)}'),2));`;
     const outputs = await Promise.all([event('race-1'), event('race-1'), event('race-2'), event('race-3')].map(e => run('psql', [...args, '-At', '-c', query(e)], opts)));
