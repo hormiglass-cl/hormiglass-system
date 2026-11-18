@@ -246,3 +246,40 @@ test('S3 S4 chat ownership control explains every outcome from the response stat
   assert.ok(attrsOf(reloadRetry, /<button[^>]*>Reintentar<\/button>/));
   assert.ok(text(render(ChatOwnershipControl, { state: { ...state, last_command: conflictCommand }, onAction: () => {} })).includes('Otro vendedor atiende este chat: Marco Díaz'));
 });
+
+test('S1 history maps stored messages to the thread with the real sender, keeping the RPC order', async () => {
+  const { toChatMessages } = await import('../lib/whatsapp/history.ts');
+  const records = [
+    { message_id: 'm1', direction: 'inbound', sender: 'customer', text: 'Necesito un cierre', sent_at: '2026-11-18T10:00:00Z', crm_seller_id: null, seller_name: null },
+    { message_id: 'm2', direction: 'outbound', sender: 'bot', text: '¿Cuántos metros?', sent_at: '2026-11-18T10:00:05Z', crm_seller_id: null, seller_name: null },
+    { message_id: 'm3', direction: 'outbound', sender: 'seller', text: 'Lo llamo', sent_at: '2026-11-18T10:05:00Z', crm_seller_id: 's-1', seller_name: 'Paula Pérez' },
+    { message_id: 'm4', direction: 'outbound', sender: 'seller', text: 'Desde otro número', sent_at: '2026-11-18T10:06:00Z', crm_seller_id: 's-2', seller_name: null },
+    { message_id: 'm5', direction: 'outbound', sender: 'system', text: 'Conversación derivada', sent_at: '2026-11-18T10:07:00Z', crm_seller_id: null, seller_name: null },
+  ];
+  const messages = toChatMessages(records);
+  assert.deepEqual(messages.map(m => [m.id, m.kind, m.author]), [
+    ['m1', 'customer', undefined], ['m2', 'assistant', undefined], ['m3', 'seller', 'Paula Pérez'],
+    ['m4', 'seller', 'Vendedor'], ['m5', 'event', undefined],
+  ]);
+  assert.equal(messages[0].at, Date.parse('2026-11-18T10:00:00Z'));
+  assert.equal(messages[0].text, 'Necesito un cierre');
+});
+
+test('S1 ChatThread keeps the demo labels and accepts a real label and author', async () => {
+  const { ChatThread } = await import('../components/whatsapp/ChatPrimitives.tsx');
+  const demo = render(ChatThread, { messages: [{ id: 'd1', kind: 'seller', text: 'Hola', at: 0 }] });
+  assert.ok(demo.includes('aria-label="Mensajes de demostración"'));
+  assert.ok(text(demo).includes('Tú'));
+  const real = render(ChatThread, { label: 'Historial de WhatsApp', messages: [{ id: 'r1', kind: 'seller', text: 'Hola', at: 0, author: 'Paula Pérez' }] });
+  assert.ok(real.includes('aria-label="Historial de WhatsApp"'));
+  assert.ok(text(real).includes('Paula Pérez') && !text(real).includes('Tú'));
+});
+
+test('S1 WhatsApp history shows the conversation or an empty state', async () => {
+  const { WhatsAppHistory } = await import('../components/whatsapp/WhatsAppHistory.tsx');
+  const filled = render(WhatsAppHistory, { messages: [{ message_id: 'm1', direction: 'inbound', sender: 'customer', text: 'Necesito un cierre', sent_at: '2026-11-18T10:00:00Z', crm_seller_id: null, seller_name: null }] });
+  assert.ok(text(filled).includes('Historial de WhatsApp'));
+  assert.ok(text(filled).includes('Necesito un cierre') && text(filled).includes('Cliente'));
+  const empty = render(WhatsAppHistory, { messages: [] });
+  assert.ok(text(empty).includes('Aún no hay mensajes de WhatsApp en esta oportunidad.'));
+});

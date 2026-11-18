@@ -154,10 +154,10 @@ const bubbleTones: Record<ChatMessage['kind'], string> = {
 /** Ownership changes (claim, release, expiry, routing) read as info; other events stay neutral. */
 const isHandoff = (text: string) => /tom|devolv|deriv|retom/i.test(text);
 
-export function ChatThread({ messages, unreadAt, unreadCount = 0 }: {
-  messages: ChatMessage[]; unreadAt?: string; unreadCount?: number;
+export function ChatThread({ messages, unreadAt, unreadCount = 0, label = 'Mensajes de demostración' }: {
+  messages: ChatMessage[]; unreadAt?: string; unreadCount?: number; label?: string;
 }) {
-  return <ol aria-label="Mensajes de demostración" className="min-h-32 space-y-3 px-4 py-4 text-sm leading-relaxed">
+  return <ol aria-label={label} className="min-h-32 space-y-3 px-4 py-4 text-sm leading-relaxed">
     {messages.map(message => {
       const incoming = message.kind === 'customer';
       return <Fragment key={message.id}>
@@ -169,7 +169,7 @@ export function ChatThread({ messages, unreadAt, unreadCount = 0 }: {
             <p className="t-micro t-num mt-1 font-medium text-ink-muted"><time dateTime={new Date(message.at).toISOString()}>{fullFormat.format(new Date(message.at))}</time></p>
           </li>
           : <li className={clsx('grid w-fit max-w-[85%] text-ink', incoming ? 'mr-auto justify-items-start' : 'ml-auto justify-items-end')}>
-            <p className={clsx('t-micro mb-1 px-1', authorTones[message.kind])}>{authors[message.kind]}</p>
+            <p className={clsx('t-micro mb-1 px-1', authorTones[message.kind])}>{message.author ?? authors[message.kind]}</p>
             <p className={clsx('w-fit max-w-full whitespace-pre-wrap rounded-2xl px-3 py-2 shadow-xs [overflow-wrap:anywhere]', bubbleTones[message.kind])}>
               {message.kind === 'file' && <span aria-hidden>▤ </span>}{message.text}
             </p>

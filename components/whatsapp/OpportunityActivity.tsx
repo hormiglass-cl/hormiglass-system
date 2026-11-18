@@ -8,6 +8,7 @@ import { Button, EmptyState, Tabs } from '../ui/crm';
 import { ChatOwnershipSection } from './ChatOwnershipControl';
 import { ChatWorkspace } from './ChatWorkspace';
 import { DemoNotice } from './InboxParts';
+import { WhatsAppHistorySection } from './WhatsAppHistory';
 
 export function UnlinkedChat({ onDemo }: { onDemo: () => void }) {
   return <EmptyState title="No hay un chat de WhatsApp vinculado" description="Esta venta real no está conectada a WhatsApp. Puedes explorar una conversación ficticia sin vincularla ni modificar la oportunidad." action={<Button onClick={onDemo}>Ver conversación demo sin vincular</Button>} />;
@@ -43,7 +44,10 @@ export function OpportunityActivity({ children, onClose, supabase, opportunityId
       {tab === 'whatsapp' && <Button size="sm" onClick={onClose} aria-label="Cerrar oportunidad">Cerrar</Button>}
     </div>
     {tab === 'activity' ? children : <div role="tabpanel" aria-label="WhatsApp" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-      {supabase && opportunityId ? <ChatOwnershipSection supabase={supabase} opportunityId={opportunityId} fallback={unlinked} /> : unlinked}
+      {supabase && opportunityId ? <>
+        <ChatOwnershipSection supabase={supabase} opportunityId={opportunityId} fallback={unlinked} />
+        <WhatsAppHistorySection supabase={supabase} opportunityId={opportunityId} />
+      </> : unlinked}
     </div>}
   </>;
 }

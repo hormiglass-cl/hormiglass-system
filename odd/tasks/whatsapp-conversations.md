@@ -18,7 +18,7 @@ Source: `~/Downloads/whatsapp-events-1.2-conversations-bot-proposal.md` (bot, 20
 
 | ID | Specs | Route | Status | Evidence |
 |---|---|---|---|---|
-| T1 | S1, S2 (history read path + WhatsApp tab history) | inline | pending | |
+| T1 | S1, S2 (history read path + WhatsApp tab history) | inline | done | SQL RED (function missing) -> GREEN; UI RED 3 -> GREEN; WhatsApp 107/107; eslint, tsc, lint:design clean; dev apply; 20 messages visible in the Orca browser. See L4. |
 | T2 | S3, S4 (message.send: outbox, route, composer in the tab) | inline | pending | |
 | T3 | S5 (Conversations page on real data) | inline | pending | |
 | T4 | S3–S5 live test with the bot on dev | inline | pending | |
@@ -28,3 +28,4 @@ Source: `~/Downloads/whatsapp-events-1.2-conversations-bot-proposal.md` (bot, 20
 - L1 (2026-11-18, user): "lee la carpeta de descarga y ve el ultimo archivo del agente del bot" — bot proposal for history, Conversations page and `message.send`.
 - L2 (2026-11-18, user): "Si, pero ojo con el tema del historial porque lo estoy viendo en la pagina, y nada se guarda, la pestaña de whatsapp esta vacia" — accepts the new order and the implicit take on the first reply.
 - L3: Facts. Messages are stored: `whatsapp_messages` (id, external_message_id, conversation_id, content jsonb {text, sent_at, sender, message_id, direction}, created_at); conversation `wa-prod-conversation-567` has 20 rows, including live 4867 (customer, inbound) and 4868 (bot, outbound). The tab is empty because no UI reads them and the table has RLS with no policy and no `authenticated` grant. `app/conversaciones` is the frontend-only demo. `whatsapp_area_recipients` is empty (needed for A4 in 1.2d).
+- L4 (2026-11-18, user): "si, arranca con el historial". Migration `20261118130000_whatsapp_opportunity_messages.sql`: SECURITY DEFINER `whatsapp_opportunity_messages(opportunity)` for active users only (same visibility as the lead panel), null when unlinked, messages of the linked conversation ordered by `sent_at` with sender, direction, text, `crm_seller_id` and seller name; applied to dev as `whatsapp_opportunity_messages`. UI: `lib/whatsapp/history.ts` maps senders (customer, bot -> assistant, seller with their name, system -> event); `ChatThread` gained optional `label` and per-message `author` (demo output unchanged, pinned by test); `WhatsAppHistorySection` re-reads with `watchChatState`; shown under "Atención del chat" in the WhatsApp tab. Observed: the internal-comment composer of the activity panel still shows under the WhatsApp tab (pre-existing); the history opens at the oldest message.

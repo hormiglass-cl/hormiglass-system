@@ -7,6 +7,8 @@ export interface ChatMessage {
   text: string;
   at: number;
   delivery?: 'sent' | 'read';
+  /** Overrides the default author label (real WhatsApp messages name the seller). */
+  author?: string;
 }
 
 export interface Conversation {
