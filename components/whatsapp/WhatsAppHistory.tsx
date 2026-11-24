@@ -5,11 +5,12 @@ import type { createClient } from '../../lib/supabase/client';
 import { awaitsConfirmation, mergePending, shouldStickToBottom, toChatMessages, type WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
 import { watchChatState } from '../../lib/whatsapp/chat-refresh';
 import { watchChatSignals } from '../../lib/whatsapp/chat-signal';
+import type { ChatKey } from '../../lib/whatsapp/conversations';
 import { ChatThread } from './ChatPrimitives';
 import styles from './Scrollbars.module.css';
 
 /** The opportunity's WhatsApp conversation, in sent order, with who wrote each message. */
-export function WhatsAppHistory({ messages }: { messages: WhatsAppHistoryRecord[] }) {
+export function WhatsAppHistory({ messages, emptyText = 'Aún no hay mensajes de WhatsApp en esta oportunidad.' }: { messages: WhatsAppHistoryRecord[]; emptyText?: string }) {
   const scroller = useRef<HTMLDivElement>(null);
   const shown = useRef(0);
   // Where the reader was before new messages grew the list (updated on scroll).
@@ -41,16 +42,18 @@ export function WhatsAppHistory({ messages }: { messages: WhatsAppHistoryRecord[
     <h3 className="sr-only">Historial de WhatsApp</h3>
     <div ref={scroller} tabIndex={0} role="region" aria-label="Mensajes de WhatsApp" onScroll={(e) => { const el = e.currentTarget; readerDistance.current = el.scrollHeight - el.scrollTop - el.clientHeight; }} className={`${styles.thread} min-h-32 flex-1 overflow-y-auto bg-app`}>
       {messages.length === 0
-        ? <p className="px-4 py-4 text-xs text-ink-muted">Aún no hay mensajes de WhatsApp en esta oportunidad.</p>
+        ? <p className="px-4 py-4 text-xs text-ink-muted">{emptyText}</p>
         : <ChatThread label="Historial de WhatsApp" messages={toChatMessages(messages)} />}
     </div>
   </section>;
 }
 
-/** Key by opportunity ID. Renders nothing when the opportunity has no WhatsApp lead link. */
-export function WhatsAppHistorySection({ supabase, opportunityId, pending = [] }: {
+/**
+ * Key by opportunity ID, or by conversation ID for a handed-off conversation without an opportunity.
+ * Renders nothing when there is no chat to read.
+ */
+export function WhatsAppHistorySection({ supabase, opportunityId, conversationId, pending = [] }: ChatKey & {
   supabase: ReturnType<typeof createClient>;
-  opportunityId: string;
   /** Messages the bot accepted that its `message.new` has not stored yet; shown right away. */
   pending?: WhatsAppHistoryRecord[];
 }) {
@@ -61,7 +64,8 @@ export function WhatsAppHistorySection({ supabase, opportunityId, pending = [] }
   // New messages arrive from the bot while the opportunity is open: keep re-reading.
   useEffect(() => watchChatState(() => setReloadKey((key) => key + 1)), []);
   // The database signals each stored message of this chat: re-read at once instead of waiting for the next poll.
-  useEffect(() => watchChatSignals(supabase, opportunityId, () => setReloadKey((key) => key + 1)), [supabase, opportunityId]);
+  // Signals are published per opportunity only; a conversation without one relies on polling.
+  useEffect(() => opportunityId ? watchChatSignals(supabase, opportunityId, () => setReloadKey((key) => key + 1)) : undefined, [supabase, opportunityId]);
 
   // A message just sent is confirmed by the bot's echo, which can take a while: re-read often
   // until it shows up (or the confirmation window ends).
@@ -79,7 +83,9 @@ export function WhatsAppHistorySection({ supabase, opportunityId, pending = [] }
   useEffect(() => {
     let active = true;
     void (async () => {
-      const { data, error } = await supabase.rpc('whatsapp_opportunity_messages', { p_opportunity_id: opportunityId });
+      const { data, error } = opportunityId
+        ? await supabase.rpc('whatsapp_opportunity_messages', { p_opportunity_id: opportunityId })
+        : await supabase.rpc('whatsapp_conversation_messages', { p_conversation_id: conversationId });
       if (!active) return;
       if (error) {
         // Keep the last history shown on a failed refresh.
@@ -91,12 +97,12 @@ export function WhatsAppHistorySection({ supabase, opportunityId, pending = [] }
       setMessages((data as WhatsAppHistoryRecord[] | null) ?? null);
     })();
     return () => { active = false; };
-  }, [supabase, opportunityId, reloadKey]);
+  }, [supabase, opportunityId, conversationId, reloadKey]);
 
   if (messages === undefined) return null;
   if (messages === null && pending.length === 0) return loadError ? <p role="alert" className="text-xs text-danger">{loadError}</p> : null;
   return <>
     {loadError && <p role="alert" className="text-xs text-danger">{loadError}</p>}
-    <WhatsAppHistory messages={mergePending(messages ?? [], pending)} />
+    <WhatsAppHistory messages={mergePending(messages ?? [], pending)} emptyText={opportunityId ? undefined : 'Aún no hay mensajes de WhatsApp en esta conversación.'} />
   </>;
 }

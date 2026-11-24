@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { chatRequest, type ChatKey } from '../../lib/whatsapp/conversations';
 import type { WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
 import { Button } from '../ui/crm';
 
@@ -14,8 +15,13 @@ const ERRORS: Record<string, string> = {
   network: 'No se pudo enviar. Revisa tu conexión e inténtalo de nuevo.',
 };
 
-/** Sends plain text. The same client message ID is reused until the send succeeds, so a retry never duplicates. */
-export function ChatComposer({ opportunityId, sellerName, onSent }: { opportunityId: string; sellerName?: string | null; onSent?: (message: WhatsAppHistoryRecord) => void }) {
+const CONVERSATION_NOT_LINKED = 'Esta conversación ya no tiene una derivación abierta.';
+
+/**
+ * Sends plain text to the linked opportunity's chat or, without one, to the conversation's chat. The same
+ * client message ID is reused until the send succeeds, so a retry never duplicates.
+ */
+export function ChatComposer({ opportunityId, conversationId, sellerName, onSent }: ChatKey & { sellerName?: string | null; onSent?: (message: WhatsAppHistoryRecord) => void }) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -31,7 +37,7 @@ export function ChatComposer({ opportunityId, sellerName, onSent }: { opportunit
     try {
       const response = await fetch('/api/integrations/whatsapp/messages', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ opportunity_id: opportunityId, client_message_id: clientMessageId, text }),
+        body: JSON.stringify({ ...chatRequest(opportunityId ? { opportunityId } : { conversationId: conversationId as string }), client_message_id: clientMessageId, text }),
       });
       const body = await response.json().catch(() => null) as Record<string, unknown> | null;
       if (response.ok && body?.result === 'sent') {
@@ -43,7 +49,7 @@ export function ChatComposer({ opportunityId, sellerName, onSent }: { opportunit
         const code = body && typeof body.error === 'string' ? body.error : 'send_failed';
         // A refused text can be edited: a new text needs a new client message ID.
         if (code === 'client_message_id_conflict') setPendingId(null);
-        setError(ERRORS[code] ?? 'No se pudo enviar el mensaje.');
+        setError((code === 'chat_not_linked' && !opportunityId ? CONVERSATION_NOT_LINKED : ERRORS[code]) ?? 'No se pudo enviar el mensaje.');
       }
     } catch {
       setError(ERRORS.network);

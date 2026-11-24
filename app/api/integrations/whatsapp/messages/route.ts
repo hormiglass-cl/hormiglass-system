@@ -1,9 +1,10 @@
 import { createClient } from '../../../../../lib/supabase/server';
-import { sendCrmEvent } from '../../../../../lib/integrations/whatsapp/crm-sender';
+import { parseChatTarget, sendCrmEvent } from '../../../../../lib/integrations/whatsapp/crm-sender';
 import { crmCommandsConfig } from '../../../../../lib/integrations/whatsapp/server';
 import { mapMessageSendResult } from '../../../../../lib/integrations/whatsapp/message-send';
 
-// Revision 1.2: a seller sends a text to the customer's WhatsApp (`message.send`).
+// Revision 1.2: a seller sends a text to the customer's WhatsApp (`message.send`), keyed by the
+// linked opportunity or (1.2d) by the conversation_id of a handed-off conversation without one.
 // The exact bytes are prepared and stored once; a retry with the same client_message_id
 // resends those bytes, so the bot dedupes by event_id and never sends twice.
 export const runtime = 'nodejs';
@@ -19,11 +20,15 @@ export async function POST(request: Request) {
   if (!config) return failure(503, 'chat_commands_unavailable');
   let input: unknown;
   try { input = await request.json(); } catch { return failure(400, 'invalid_request'); }
-  const { opportunity_id: opportunityId, client_message_id: clientMessageId, text } = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-  if (typeof opportunityId !== 'string' || !UUID.test(opportunityId) || typeof clientMessageId !== 'string' || !UUID.test(clientMessageId) || typeof text !== 'string') return failure(400, 'invalid_request');
+  const fields = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const target = parseChatTarget(fields);
+  const { client_message_id: clientMessageId, text } = fields;
+  if (!target || typeof clientMessageId !== 'string' || !UUID.test(clientMessageId) || typeof text !== 'string') return failure(400, 'invalid_request');
 
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc('whatsapp_message_send_prepare', { p_opportunity_id: opportunityId, p_client_message_id: clientMessageId, p_text: text });
+  const { data, error } = 'opportunityId' in target
+    ? await supabase.rpc('whatsapp_message_send_prepare', { p_opportunity_id: target.opportunityId, p_client_message_id: clientMessageId, p_text: text })
+    : await supabase.rpc('whatsapp_conversation_message_send_prepare', { p_conversation_id: target.conversationId, p_client_message_id: clientMessageId, p_text: text });
   if (error) {
     // 42501: no session (anon has no EXECUTE grant).
     const code = error.code === '42501' ? 'forbidden' : error.code === 'P0001' && Object.hasOwn(refused, error.message) ? error.message : null;

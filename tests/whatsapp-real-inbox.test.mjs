@@ -75,7 +75,7 @@ module.exports = function(source) { return ts.transpileModule(source, { compiler
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
-  return async (test, viewport) => {
+  return async (test, viewport, hash = '') => {
     const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
     const posts = [], unexpected = [], errors = [];
     test.after(async () => {
@@ -97,7 +97,7 @@ module.exports = function(source) { return ts.transpileModule(source, { compiler
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.goto(origin);
+    await page.goto(`${origin}/${hash}`);
     const list = page.getByRole('region', { name: 'Chats', exact: true });
     const row = name => list.getByRole('button', { name: new RegExp(name) });
     const chat = name => page.getByRole('region', { name: `Chat de WhatsApp · ${name}`, exact: true });
@@ -287,6 +287,62 @@ test('real inbox parity with isolated RPCs and transport', { timeout: 30000 }, a
     await check(card.getByRole('link', { name: 'Abrir oportunidad', exact: true })).toHaveAttribute('href', '/ventas?oportunidad=test-2');
     await check(card.getByRole('link', { name: 'Cotizar', exact: true })).toHaveCount(0);
     assert.deepEqual(posts, []);
+  });
+  await t.test('1.2d: a notification link opens a handed-off conversation without an opportunity, read and taken by conversation', async t => {
+    const { page, posts, list, row, chat, card } = await open(t, { width: 1440, height: 900 }, '#conversacion=wa-carla');
+    const carla = 'Carla Derivada';
+    await check(list.getByRole('listitem')).toHaveCount(2);
+    // The conversation is selected once it is listed.
+    await page.evaluate(() => { const fixture = window.inboxFixture; fixture.conversations.push(fixture.handoff); window.dispatchEvent(new Event('focus')); });
+    await check(row(carla)).toHaveAttribute('aria-pressed', 'true');
+    await check(row(carla)).toContainText('Quiero hablar con alguien');
+    await check(row(carla)).not.toContainText(/OP-/);
+    const thread = chat(carla);
+    const header = thread.locator('header');
+    await check(header.getByRole('heading', { name: carla })).toBeFocused();
+    await check(header).toContainText('+56920000001');
+    await check(header).not.toContainText('Oportunidad');
+    await check(card).toContainText('+56920000001');
+    await check(card).toContainText('Sin oportunidad en el CRM');
+    await check(card).toContainText('Derivada aVendedora de prueba');
+    await check(card.getByRole('link')).toHaveCount(0);
+    await check(card.getByRole('region', { name: 'El asistente capturó' })).toHaveCount(0);
+    await check(thread.getByRole('list', { name: 'Historial de WhatsApp' })).toContainText('Mensaje de Carla Derivada');
+    const attention = thread.getByRole('region', { name: 'Atención del chat' });
+    await attention.getByRole('button', { name: 'Tomar chat' }).click();
+    await check(attention.getByRole('status')).toHaveText('El asistente confirmó el cambio.');
+    assert.deepEqual(posts, [['/api/integrations/whatsapp/chat', { conversation_id: 'wa-carla', action: 'take' }]]);
+    // The composer sends by conversation, with exactly one chat key.
+    const composer = thread.getByRole('textbox', { name: 'Mensaje de WhatsApp' });
+    await composer.fill('Hola Carla');
+    await thread.getByRole('button', { name: 'Enviar', exact: true }).click();
+    await check(thread.getByText('Hola Carla', { exact: true })).toBeVisible();
+    const sent = posts[1];
+    assert.deepEqual(sent, ['/api/integrations/whatsapp/messages', { conversation_id: 'wa-carla', client_message_id: sent[1].client_message_id, text: 'Hola Carla' }]);
+    assert.deepEqual(Object.keys(sent[1]), ['conversation_id', 'client_message_id', 'text']);
+    // A conversation whose handoff is gone is refused with conversation wording.
+    // The refusal body is what the composer reads; a 2xx status keeps the browser console free of resource errors.
+    await page.route('**/api/integrations/whatsapp/messages', route => route.fulfill({ status: 200, json: { error: 'chat_not_linked' } }));
+    await composer.fill('Otra vez');
+    await thread.getByRole('button', { name: 'Enviar', exact: true }).click();
+    await check(thread.getByRole('form', { name: 'Responder por WhatsApp' }).getByRole('alert')).toHaveText('Esta conversación ya no tiene una derivación abierta.');
+    await page.unroute('**/api/integrations/whatsapp/messages');
+    const reads = await page.evaluate(() => window.inboxFixture.reads);
+    assert.ok(reads.includes('whatsapp_conversation_chat_state:wa-carla') && reads.includes('whatsapp_conversation_messages:wa-carla'), reads.join());
+    assert.ok(!reads.some(read => /^whatsapp_(chat_state|opportunity_messages|lead_panel):(wa-carla)?$/.test(read)), 'never read by opportunity');
+    assert.deepEqual(await page.evaluate(() => window.inboxFixture.leadReads), []);
+    // A linked row next to it keeps the opportunity path.
+    await row(ana).click();
+    await check(chat(ana).getByRole('list', { name: 'Historial de WhatsApp' })).toContainText('Mensaje de Ana Ejemplo');
+    await check(card.getByRole('link', { name: 'Abrir oportunidad', exact: true })).toHaveAttribute('href', '/ventas?oportunidad=test-1');
+    assert.ok((await page.evaluate(() => window.inboxFixture.reads)).includes('whatsapp_chat_state:test-1'));
+    // The opportunity composer still posts exactly what it posted before.
+    await chat(ana).getByRole('textbox', { name: 'Mensaje de WhatsApp' }).fill('Hola Ana');
+    await chat(ana).getByRole('button', { name: 'Enviar', exact: true }).click();
+    await check(chat(ana).getByText('Hola Ana', { exact: true })).toBeVisible();
+    const opportunitySend = posts.at(-1);
+    assert.deepEqual(opportunitySend, ['/api/integrations/whatsapp/messages', { opportunity_id: 'test-1', client_message_id: opportunitySend[1].client_message_id, text: 'Hola Ana' }]);
+    assert.deepEqual(Object.keys(opportunitySend[1]), ['opportunity_id', 'client_message_id', 'text']);
   });
   await t.test('phone and medium desktop panes support keyboard navigation and preserve the draft', async t => {
     const { page, posts, list, row, chat, card, toggle } = await open(t, { width: 320, height: 500 });

@@ -366,3 +366,22 @@ test('S5 conversations list searches, filters by who attends and describes the l
   assert.equal(previewPrefix(rows[0]), '', 'customer messages need no prefix');
   assert.equal(previewPrefix({ ...rows[0], last_message: null }), '');
 });
+
+test('1.2d conversations without an opportunity are keyed, named and searched by conversation', async () => {
+  const { filterConversations, chatKeyOf, chatRequest, contactLabel } = await import('../lib/whatsapp/conversations.ts');
+  const linked = { opportunity_id: 'op-1', conversation_id: 'wa-linked', code: 'OP-1', title: 'Radier', contact_name: 'Ana Pérez', phone: '+56911112222', assigned_name: 'Eva', lost: false, owner: 'bot', holder_name: null, last_message: null };
+  const handoff = { ...linked, opportunity_id: null, conversation_id: 'wa-handoff', code: null, title: null, contact_name: 'Carla Díaz', phone: '+56933334444', assigned_name: 'Jesus' };
+  const anonymous = { ...handoff, conversation_id: 'wa-anon', contact_name: null, phone: '+56955556666' };
+  assert.deepEqual(chatKeyOf(linked), { opportunityId: 'op-1' }, 'a linked conversation keeps the opportunity path');
+  assert.deepEqual(chatKeyOf(handoff), { conversationId: 'wa-handoff' });
+  assert.deepEqual(chatRequest({ opportunityId: 'op-1' }), { opportunity_id: 'op-1' });
+  assert.deepEqual(chatRequest({ conversationId: 'wa-handoff' }), { conversation_id: 'wa-handoff' }, 'exactly one key per request');
+  assert.equal(contactLabel(linked), 'Ana Pérez');
+  assert.equal(contactLabel(anonymous), '+56955556666', 'phone stands in for an absent name');
+  assert.equal(contactLabel({ ...anonymous, phone: null }), 'Cliente de WhatsApp');
+  const rows = [linked, handoff, anonymous];
+  assert.deepEqual(filterConversations(rows, '', 'all').map(r => r.conversation_id), ['wa-linked', 'wa-handoff', 'wa-anon']);
+  assert.deepEqual(filterConversations(rows, 'carla', 'all').map(r => r.conversation_id), ['wa-handoff']);
+  assert.deepEqual(filterConversations(rows, '5555', 'assistant').map(r => r.conversation_id), ['wa-anon'], 'rows without name or code are searchable by phone');
+  assert.deepEqual(filterConversations(rows, 'op-1', 'all').map(r => r.conversation_id), ['wa-linked'], 'existing code search unchanged');
+});

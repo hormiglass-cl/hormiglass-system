@@ -90,3 +90,44 @@ test('route validates input, maps refused preparation and stays off without conf
   delete process.env.WHATSAPP_CRM_EVENTS_URL;
   assert.equal((await post(valid)).status, 503);
 });
+
+// 1.2d: without a linked opportunity the message is keyed by the bot's conversation_id.
+test('1.2d: sends by conversation through the conversation preparation and the same signed send', async () => {
+  configure();
+  const s = stubs({ rpc: prepared, bot: () => reply(200, { event_id: 'crm-1', result: 'sent', message_id: 'wa-2', ownership_version: 2 }) });
+  const response = await post({ conversation_id: 'wa-chat:1', client_message_id: cid, text: 'Hola' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { result: 'sent', message_id: 'wa-2', ownership_version: 2 });
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_conversation_message_send_prepare', args: { p_conversation_id: 'wa-chat:1', p_client_message_id: cid, p_text: 'Hola' } }]);
+  assert.equal(s.fetches.length, 1); assert.equal(s.fetches[0].init.body, body);
+  assert.match(s.fetches[0].init.headers['X-CRM-Signature'], /^v1=[a-f0-9]{64}$/);
+});
+
+test('1.2d: 422 unknown_conversation is not retried and is shown like other rejections', async () => {
+  configure();
+  const s = stubs({ rpc: prepared, bot: () => reply(422, { error: 'unknown_conversation' }) });
+  const response = await post({ conversation_id: 'wa-chat:1', client_message_id: cid, text: 'Hola' });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: 'send_rejected' });
+  assert.equal(s.fetches.length, 1, 'one attempt only');
+});
+
+test('1.2d: exactly one valid chat key; conversation refusals map like the opportunity path', async () => {
+  configure();
+  const s = stubs({ rpc: () => ({ data: null, error: { code: 'P0001', message: 'chat_not_linked' } }), bot: () => { throw new Error('no bot call'); } });
+  for (const bad of [{ ...valid, conversation_id: 'wa-chat:1' }, { conversation_id: 'bad id', client_message_id: cid, text: 'Hola' }, { conversation_id: '', client_message_id: cid, text: 'Hola' }, { client_message_id: cid, text: 'Hola' }]) {
+    const response = await post(bad);
+    assert.equal(response.status, 400, JSON.stringify(bad)); assert.deepEqual(await response.json(), { error: 'invalid_request' });
+  }
+  assert.equal(s.rpcCalls.length, 0);
+  const refused = await post({ conversation_id: 'wa-chat:1', client_message_id: cid, text: 'Hola' });
+  assert.equal(refused.status, 404); assert.deepEqual(await refused.json(), { error: 'chat_not_linked' });
+  assert.equal(s.fetches.length, 0);
+});
+
+test('1.2d: an opportunity send keeps calling the opportunity preparation with the same arguments', async () => {
+  configure();
+  const s = stubs({ rpc: prepared, bot: () => reply(200, { event_id: 'crm-1', result: 'sent', message_id: 'wa-1', ownership_version: 5 }) });
+  assert.equal((await post(valid)).status, 200);
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_message_send_prepare', args: { p_opportunity_id: op, p_client_message_id: cid, p_text: 'Hola' } }]);
+});

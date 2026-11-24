@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { createClient } from '../../lib/supabase/client';
 import { watchChatState } from '../../lib/whatsapp/chat-refresh';
+import { chatRequest, type ChatKey } from '../../lib/whatsapp/conversations';
 import { Button } from '../ui/crm';
 
 export type ChatAction = 'take' | 'release';
@@ -19,7 +20,7 @@ export type ChatLastCommand = {
   updated_at: string;
 };
 
-/** Shape returned by the `whatsapp_chat_state` RPC (null when the opportunity has no lead link). */
+/** Shape returned by `whatsapp_chat_state` / `whatsapp_conversation_chat_state` (null when there is no chat to attend). */
 export type ChatState = {
   ownership_version: number;
   owner: 'bot' | 'human';
@@ -115,10 +116,12 @@ export function ChatOwnershipControl({ state, sending = false, feedback, onActio
   </section>;
 }
 
-/** Key by opportunity ID. Renders `fallback` when the opportunity has no WhatsApp lead link. */
-export function ChatOwnershipSection({ supabase, opportunityId, fallback = null, renderContent = content => content }: {
+/**
+ * Key by opportunity ID, or by conversation ID for a handed-off conversation without an opportunity.
+ * Renders `fallback` when there is no chat: no WhatsApp lead link, or no open handoff to attend.
+ */
+export function ChatOwnershipSection({ supabase, opportunityId, conversationId, fallback = null, renderContent = content => content }: ChatKey & {
   supabase: ReturnType<typeof createClient>;
-  opportunityId: string;
   fallback?: ReactNode;
   /** Compose the independent history even while ownership is loading or unavailable. */
   renderContent?: (control: ReactNode) => ReactNode;
@@ -138,7 +141,9 @@ export function ChatOwnershipSection({ supabase, opportunityId, fallback = null,
   useEffect(() => {
     let active = true;
     void (async () => {
-      const { data, error } = await supabase.rpc('whatsapp_chat_state', { p_opportunity_id: opportunityId });
+      const { data, error } = opportunityId
+        ? await supabase.rpc('whatsapp_chat_state', { p_opportunity_id: opportunityId })
+        : await supabase.rpc('whatsapp_conversation_chat_state', { p_conversation_id: conversationId });
       if (!active) return;
       if (commandDone.current) { commandDone.current = false; setSending(false); }
       if (error) {
@@ -151,7 +156,7 @@ export function ChatOwnershipSection({ supabase, opportunityId, fallback = null,
       setState((data as ChatState | null) ?? null);
     })();
     return () => { active = false; };
-  }, [supabase, opportunityId, reloadKey]);
+  }, [supabase, opportunityId, conversationId, reloadKey]);
 
   // Never optimistic: the view changes only after the route answers and the state is re-read.
   const run = async (action: ChatAction) => {
@@ -161,7 +166,7 @@ export function ChatOwnershipSection({ supabase, opportunityId, fallback = null,
     try {
       const response = await fetch('/api/integrations/whatsapp/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ opportunity_id: opportunityId, action }),
+        body: JSON.stringify({ ...chatRequest(opportunityId ? { opportunityId } : { conversationId: conversationId as string }), action }),
       });
       const body = await response.json().catch(() => null) as Record<string, unknown> | null;
       if (body && typeof body.status === 'string') {

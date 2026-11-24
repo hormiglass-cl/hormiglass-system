@@ -179,3 +179,54 @@ test('route reports result_unrecorded when the outcome cannot be stored', async 
   const response = await post({ opportunity_id: op, action: 'take' });
   assert.equal(response.status, 503); assert.deepEqual(await response.json(), { error: 'result_unrecorded' });
 });
+
+// 1.2d: without a linked opportunity the chat is keyed by the bot's conversation_id.
+const conversationBody = '{"schema_version":1,"protocol_revision":"1.2","event_id":"crm-2","type":"chat.take","occurred_at":"2026-11-24T12:00:00Z","data":{"conversation_id":"wa-chat:1","crm_seller_id":"00000000-0000-4000-8000-000000000002","ownership_version":0}}';
+test('1.2d: route takes a conversation without an opportunity through the conversation RPC and the same outbox send', async () => {
+  configure();
+  const s = stubs({ rpc: () => ({ data: { event_id: 'crm-2', body: conversationBody, reused: false }, error: null }), bot: () => reply(200, { result: 'applied', ownership_version: 1 }) });
+  const response = await post({ conversation_id: 'wa-chat:1', action: 'take' });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).status, 'applied');
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_conversation_chat_command', args: { p_conversation_id: 'wa-chat:1', p_type: 'chat.take' } }]);
+  const [bot, result] = s.fetches;
+  assert.equal(bot.target, url); assert.equal(bot.init.body, conversationBody, 'stored bytes, conversation_id in data');
+  assert.ok(verifySignature(Buffer.from(conversationBody), bot.init.headers['X-CRM-Timestamp'], bot.init.headers['X-CRM-Signature'], secret, Number(bot.init.headers['X-CRM-Timestamp']) * 1000));
+  assert.deepEqual(JSON.parse(result.init.body), { p_event_id: 'crm-2', p_http_status: 200, p_response: { result: 'applied', ownership_version: 1 }, p_attempts: 1 });
+});
+
+test('1.2d: 422 unknown_conversation stops after one attempt and is recorded and shown as a rejection', async () => {
+  configure();
+  const s = stubs({ rpc: () => ({ data: { event_id: 'crm-2', body: conversationBody, reused: false }, error: null }), bot: () => reply(422, { error: 'unknown_conversation' }) });
+  const response = await post({ conversation_id: 'wa-chat:1', action: 'take' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { event_id: 'crm-2', type: 'chat.take', status: 'rejected', http_status: 422, error_code: 'unknown_conversation', holder_crm_seller_id: null, ownership_version: 3, owner: 'human' });
+  assert.equal(s.fetches.filter(f => f.target === url).length, 1, 'never retried');
+  assert.equal(JSON.parse(s.fetches[1].init.body).p_http_status, 422);
+});
+
+test('1.2d: route accepts exactly one valid chat key and maps conversation refusals like the opportunity path', async () => {
+  configure();
+  for (const bad of [{ opportunity_id: op, conversation_id: 'wa-chat:1', action: 'take' }, { conversation_id: '', action: 'take' }, { conversation_id: 'bad id', action: 'take' }, { conversation_id: 'x'.repeat(129), action: 'take' }, { conversation_id: 5, action: 'take' }, { conversation_id: 'wa-chat:1', action: 'close' }]) {
+    const s = stubs({ rpc: () => { throw new Error('unexpected'); }, bot: () => { throw new Error('unexpected'); } });
+    const response = await post(bad);
+    assert.equal(response.status, 400, JSON.stringify(bad)); assert.deepEqual(await response.json(), { error: 'invalid_request' });
+    assert.equal(s.rpcCalls.length + s.fetches.length, 0);
+  }
+  for (const [code, status] of [['forbidden', 403], ['not_holder', 403], ['chat_not_linked', 404], ['already_holder', 409]]) {
+    const s = stubs({ rpc: () => ({ data: null, error: { code: 'P0001', message: code } }), bot: () => { throw new Error('unexpected'); } });
+    const response = await post({ conversation_id: 'wa-chat:1', action: 'release' });
+    assert.equal(response.status, status, code); assert.deepEqual(await response.json(), { error: code });
+    assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_conversation_chat_command', args: { p_conversation_id: 'wa-chat:1', p_type: 'chat.release' } }]);
+    assert.equal(s.fetches.length, 0);
+  }
+});
+
+test('1.2d: an opportunity request keeps calling the opportunity RPC with the same arguments', async () => {
+  configure();
+  const s = stubs({ rpc: () => ({ data: { event_id: 'crm-1', body, reused: false }, error: null }), bot: () => reply(200, { result: 'applied', ownership_version: 3 }) });
+  const response = await post({ opportunity_id: op, action: 'take' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_chat_command', args: { p_opportunity_id: op, p_type: 'chat.take' } }]);
+  assert.equal(s.fetches[0].init.body, body);
+});

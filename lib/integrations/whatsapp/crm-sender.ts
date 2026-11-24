@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHmac } from 'node:crypto';
 
-// CRM -> bot sender for revision 1.2b (chat.take / chat.release). Pure and injectable:
+// CRM -> bot sender for revision 1.2b (chat.take / chat.release) and message.send. Pure and injectable:
 // the route supplies the exact body bytes stored in the outbox.
 export const MAX_RESPONSE_BYTES = 8192;
 const MAX_ATTEMPTS = 3;
@@ -11,6 +11,21 @@ const TIMEOUT_MS = 10000;
 export type CrmEventsConfig = { url: string; secret: string };
 export type SendResult = { httpStatus: number | null; response: Record<string, unknown> | null; attempts: number };
 export type SendDeps = { fetch?: typeof fetch; now?: () => number; sleep?: (ms: number) => Promise<void> };
+
+const UUID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+// Same format the receiver accepts for the bot's conversation_id.
+const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** The chat a CRM command targets: its linked opportunity or, without one, the bot's conversation. */
+export type ChatTarget = { opportunityId: string } | { conversationId: string };
+
+// Exactly one of opportunity_id (a UUID) or conversation_id; both or neither is invalid.
+export function parseChatTarget(input: Record<string, unknown>): ChatTarget | null {
+  const { opportunity_id: opportunityId, conversation_id: conversationId } = input;
+  if (conversationId === undefined) return typeof opportunityId === 'string' && UUID.test(opportunityId) ? { opportunityId } : null;
+  if (opportunityId === undefined && typeof conversationId === 'string' && CONVERSATION_ID.test(conversationId)) return { conversationId };
+  return null;
+}
 
 // Off unless both values are valid; the outbound secret must differ from the inbound one.
 export function parseCrmEventsConfig(env: Record<string, string | undefined>): CrmEventsConfig | null {

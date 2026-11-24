@@ -2,7 +2,7 @@ import type { Ref } from 'react';
 import Link from 'next/link';
 import { ArrowUpRight, Receipt, X } from 'lucide-react';
 import type { createClient } from '../../lib/supabase/client';
-import type { ConversationSummary } from '../../lib/whatsapp/conversations';
+import { contactLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
 import { CodeStamp } from '../ui/crm';
 import { ContactAvatar } from './ChatPrimitives';
 import { RealConversationCapturedLead } from './RealConversationCapturedLead';
@@ -17,8 +17,9 @@ export function RealConversationDetails({ conversation, supabase, canQuote, titl
   closeRef: Ref<HTMLButtonElement>;
   onClose: () => void;
 }) {
-  const { contact_name: name, phone, code, title, opportunity_id: opportunityId } = conversation;
-  const opportunityHref = `/ventas?oportunidad=${encodeURIComponent(opportunityId)}`;
+  const { phone, code, title, opportunity_id: opportunityId, assigned_name: assignedName } = conversation;
+  const name = contactLabel(conversation);
+  const opportunityHref = opportunityId && `/ventas?oportunidad=${encodeURIComponent(opportunityId)}`;
   return <section aria-labelledby={titleId} className="flex h-full min-h-0 min-w-0 flex-col bg-surface">
     <div className="flex h-15 shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted pl-4 pr-2 text-ink">
       <h2 id={titleId} className="truncate text-base font-semibold">Ficha del cliente</h2>
@@ -34,20 +35,27 @@ export function RealConversationDetails({ conversation, supabase, canQuote, titl
       </div>
       <dl className="m-4 divide-y divide-line-subtle rounded-control border border-line">
         {phone && <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-3 py-2.5"><dt className="t-caption">Teléfono</dt><dd className="t-num font-semibold">{phone}</dd></div>}
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
+        {code ? <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
           <dt className="t-caption">Oportunidad</dt>
           <dd className="min-w-0 text-right"><CodeStamp>{code}</CodeStamp>{title && <span className="mt-1 block font-medium">{title}</span>}</dd>
-        </div>
+        </div> : <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
+          <dt className="t-caption">Oportunidad</dt>
+          <dd className="min-w-0 text-right font-medium">Sin oportunidad en el CRM</dd>
+        </div>}
+        {!opportunityId && assignedName && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
+          <dt className="t-caption">Derivada a</dt>
+          <dd className="min-w-0 text-right font-medium">{assignedName}</dd>
+        </div>}
       </dl>
-      <div className="mx-4 mb-4 grid gap-2">
+      {opportunityHref && <div className="mx-4 mb-4 grid gap-2">
         <Link href={opportunityHref} prefetch={false} className={`${actionClass} border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
           Abrir oportunidad <ArrowUpRight size={16} aria-hidden />
         </Link>
         {canQuote && <Link href={`${opportunityHref}&tab=cotizaciones`} prefetch={false} className={`${actionClass} border-line text-ink hover:bg-surface-muted`}>
           <Receipt size={16} aria-hidden /> Cotizar
         </Link>}
-      </div>
-      <RealConversationCapturedLead key={opportunityId} supabase={supabase} opportunityId={opportunityId} />
+      </div>}
+      {opportunityId && <RealConversationCapturedLead key={opportunityId} supabase={supabase} opportunityId={opportunityId} />}
     </div>
   </section>;
 }
