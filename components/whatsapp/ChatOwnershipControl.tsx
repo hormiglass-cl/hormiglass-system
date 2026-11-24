@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { createClient } from '../../lib/supabase/client';
 import { watchChatState } from '../../lib/whatsapp/chat-refresh';
-import { chatRequest, type ChatKey } from '../../lib/whatsapp/conversations';
+import { chatRequest, type ChatKey, type HandoffSummary } from '../../lib/whatsapp/conversations';
 import { Button } from '../ui/crm';
+import { HandoffControl, type HandoffAction, type HandoffFeedback } from './HandoffControl';
 
 export type ChatAction = 'take' | 'release';
 export type CommandStatus = 'sending' | 'retryable' | 'applied' | 'ignored_stale' | 'rejected' | 'abandoned';
@@ -30,6 +31,9 @@ export type ChatState = {
   can_take: boolean;
   can_release: boolean;
   last_command: ChatLastCommand | null;
+  /** 1.2d: the chat's open contingency handoff, and whether the caller may acknowledge or resolve it. */
+  handoff?: HandoffSummary | null;
+  can_manage_handoff?: boolean;
 };
 
 /** Result of the last click: the route's recorded outcome (`status`) or its refusal (`error`). */
@@ -120,16 +124,22 @@ export function ChatOwnershipControl({ state, sending = false, feedback, onActio
  * Key by opportunity ID, or by conversation ID for a handed-off conversation without an opportunity.
  * Renders `fallback` when there is no chat: no WhatsApp lead link, or no open handoff to attend.
  */
-export function ChatOwnershipSection({ supabase, opportunityId, conversationId, fallback = null, renderContent = content => content }: ChatKey & {
+export function ChatOwnershipSection({ supabase, opportunityId, conversationId, fallback = null, renderContent = content => content, handoffControls = false, onCommand }: ChatKey & {
   supabase: ReturnType<typeof createClient>;
   fallback?: ReactNode;
   /** Compose the independent history even while ownership is loading or unavailable. */
   renderContent?: (control: ReactNode) => ReactNode;
+  /** 1.2d: show «Atender» / «Cerrar contingencia» for the chat's open handoff. */
+  handoffControls?: boolean;
+  /** Called after any command was answered, so views listing this chat can re-read it. */
+  onCommand?: () => void;
 }) {
   const [state, setState] = useState<ChatState | null | undefined>(undefined);
   const [loadError, setLoadError] = useState('');
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState<ChatFeedback | undefined>(undefined);
+  const [handoffSending, setHandoffSending] = useState(false);
+  const [handoffFeedback, setHandoffFeedback] = useState<HandoffFeedback | undefined>(undefined);
   const [reloadKey, setReloadKey] = useState(0);
   // Set when a command finished; only the re-read after it ends the sending state, so a
   // background refresh during a send never re-enables the buttons early.
@@ -145,7 +155,7 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
         ? await supabase.rpc('whatsapp_chat_state', { p_opportunity_id: opportunityId })
         : await supabase.rpc('whatsapp_conversation_chat_state', { p_conversation_id: conversationId });
       if (!active) return;
-      if (commandDone.current) { commandDone.current = false; setSending(false); }
+      if (commandDone.current) { commandDone.current = false; setSending(false); setHandoffSending(false); }
       if (error) {
         // Keep the last confirmed state on a failed refresh; the first load falls back.
         setLoadError('No se pudo cargar el estado del chat.');
@@ -158,6 +168,13 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
     return () => { active = false; };
   }, [supabase, opportunityId, conversationId, reloadKey]);
 
+  const chatKey: ChatKey = opportunityId ? { opportunityId } : { conversationId: conversationId as string };
+  const finish = () => {
+    commandDone.current = true;
+    setReloadKey((key) => key + 1);
+    onCommand?.();
+  };
+
   // Never optimistic: the view changes only after the route answers and the state is re-read.
   const run = async (action: ChatAction) => {
     setSending(true);
@@ -166,11 +183,16 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
     try {
       const response = await fetch('/api/integrations/whatsapp/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ ...chatRequest(opportunityId ? { opportunityId } : { conversationId: conversationId as string }), action }),
+        body: JSON.stringify({ ...chatRequest(chatKey), action }),
       });
       const body = await response.json().catch(() => null) as Record<string, unknown> | null;
       if (body && typeof body.status === 'string') {
         next = { kind: 'outcome', action, status: body.status as CommandStatus, error_code: typeof body.error_code === 'string' ? body.error_code : null };
+        // The acknowledgement the route sent after an applied take (1.2d).
+        const ack = body.acknowledgement as Record<string, unknown> | undefined;
+        if (ack && typeof ack.status === 'string') {
+          setHandoffFeedback({ kind: 'outcome', action: 'acknowledge', status: ack.status, error_code: typeof ack.error_code === 'string' ? ack.error_code : null });
+        }
       } else {
         next = { kind: 'refusal', action, error: body && typeof body.error === 'string' ? body.error : 'command_failed' };
       }
@@ -178,9 +200,29 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
       next = { kind: 'refusal', action, error: 'network' };
     }
     setFeedback(next);
-    commandDone.current = true;
-    setReloadKey((key) => key + 1);
+    finish();
   };
+
+  const runHandoff = async (action: HandoffAction) => {
+    setHandoffSending(true);
+    setHandoffFeedback(undefined);
+    let next: HandoffFeedback;
+    try {
+      const response = await fetch('/api/integrations/whatsapp/handoff', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ ...chatRequest(chatKey), action }),
+      });
+      const body = await response.json().catch(() => null) as Record<string, unknown> | null;
+      next = body && typeof body.status === 'string'
+        ? { kind: 'outcome', action, status: body.status, error_code: typeof body.error_code === 'string' ? body.error_code : null }
+        : { kind: 'refusal', action, error: body && typeof body.error === 'string' ? body.error : 'command_failed' };
+    } catch {
+      next = { kind: 'refusal', action, error: 'network' };
+    }
+    setHandoffFeedback(next);
+    finish();
+  };
+  const handoff = handoffControls && state?.can_manage_handoff ? state.handoff ?? null : null;
 
   // Only a successful null response proves the chat is unlinked. A transient
   // ownership failure must not remove the independently fetched message history.
@@ -188,5 +230,6 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
   return <>{renderContent(<>
     {loadError && <p role="alert" className="px-4 py-2 text-xs text-danger">{loadError}</p>}
     {state && <ChatOwnershipControl state={state} sending={sending} feedback={feedback} onAction={(action) => void run(action)} />}
+    {state && handoffControls && <HandoffControl handoff={handoff} sending={handoffSending} feedback={handoffFeedback} onAction={(action) => void runHandoff(action)} />}
   </>)}</>;
 }

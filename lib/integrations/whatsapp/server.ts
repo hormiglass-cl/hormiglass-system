@@ -113,7 +113,7 @@ export function crmCommandsConfig() {
   return bot ? { ...receiver, bot } : null;
 }
 export type CommandOutcome = {
-  event_id: string; type: 'chat.take' | 'chat.release';
+  event_id: string; type: 'chat.take' | 'chat.release' | 'handoff.acknowledged' | 'handoff.resolved';
   status: 'applied' | 'ignored_stale' | 'rejected' | 'retryable';
   http_status: number | null; error_code: string | null; holder_crm_seller_id: string | null;
   ownership_version: number; owner: 'bot' | 'human';

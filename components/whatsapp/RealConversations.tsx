@@ -184,6 +184,7 @@ export function RealConversations({ onDemo, requested = null }: { onDemo: () => 
       {selected ? <>
         <div className={clsx('min-h-0 min-w-0 flex-col lg:flex', viewingChat && !detailsOpen ? 'flex' : 'hidden')}>
           <LinkedOpportunityChat key={`${selected.conversation_id}:${selected.opportunity_id ?? ''}`} supabase={supabase} chatKey={chatKeyOf(selected)} contactName={contactLabel(selected)} sellerName={currentUser?.nombre}
+            onCommand={() => setReloadKey((key) => key + 1)}
             header={<RealConversationHeader conversation={selected} detailsId={detailsId} detailsOpen={detailsOpen} onToggleDetails={() => setDetails(!detailsOpen)} headingRef={headingRef} toggleRef={toggleRef} />} />
         </div>
         <div id={detailsId} className={clsx('min-h-0 min-w-0 border-l border-line', !detailsOpen ? 'hidden' : viewingChat ? 'block' : 'hidden lg:block')}>

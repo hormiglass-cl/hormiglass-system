@@ -1,3 +1,11 @@
+/** A conversation's open 1.2 contingency handoff, as the list and chat state RPCs expose it. */
+export type HandoffSummary = { handoff_id: string; state: 'notified' | 'acknowledged' };
+
+/** What sellers read for an open handoff's state. */
+export function handoffLabel(handoff: HandoffSummary): string {
+  return handoff.state === 'acknowledged' ? 'En atención' : 'Derivación pendiente';
+}
+
 /**
  * One row of the `whatsapp_conversations` RPC: an opportunity linked to a WhatsApp conversation, or
  * (1.2d) a handed-off conversation without one, with null opportunity, code and title.
@@ -14,6 +22,8 @@ export type ConversationSummary = {
   owner: 'bot' | 'human' | string;
   holder_name: string | null;
   last_message: { text: string | null; sender: string; direction: string; sent_at: string } | null;
+  /** The open contingency handoff (1.2d), or null. */
+  handoff: HandoffSummary | null;
 };
 
 /** The chat a view reads and acts on: its linked opportunity or, without one, the bot's conversation. */

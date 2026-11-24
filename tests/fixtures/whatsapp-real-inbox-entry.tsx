@@ -6,11 +6,11 @@ const conversations: ConversationSummary[] = [
   {
     opportunity_id: 'test-1', conversation_id: 'wa-ana', code: 'OP-101', title: 'Proyecto Norte', contact_name: 'Ana Ejemplo',
     phone: '+56 9 0000 0101', assigned_name: 'Equipo Norte', lost: false, owner: 'bot', holder_name: null,
-    last_message: { text: '¿En qué te ayudo?', sender: 'bot', direction: 'outbound', sent_at: '2026-11-18T10:00:00Z' },
+    last_message: { text: '¿En qué te ayudo?', sender: 'bot', direction: 'outbound', sent_at: '2026-11-18T10:00:00Z' }, handoff: null,
   },
   {
     opportunity_id: 'test-2', conversation_id: 'wa-bruno', code: 'OP-202', title: 'Proyecto Sur', contact_name: 'Bruno Ejemplo',
-    phone: null, assigned_name: null, lost: true, owner: 'human', holder_name: 'Eva Ejemplo', last_message: null,
+    phone: null, assigned_name: null, lost: true, owner: 'human', holder_name: 'Eva Ejemplo', last_message: null, handoff: null,
   },
 ];
 // 1.2d: a handed-off conversation without an opportunity, keyed by its conversation ID. Tests list it on demand.
@@ -18,6 +18,7 @@ const handoff: ConversationSummary = {
   opportunity_id: null, conversation_id: 'wa-carla', code: null, title: null, contact_name: 'Carla Derivada',
   phone: '+56920000001', assigned_name: 'Vendedora de prueba', lost: false, owner: 'bot', holder_name: null,
   last_message: { text: 'Quiero hablar con alguien', sender: 'customer', direction: 'inbound', sent_at: '2026-11-17T10:00:00Z' },
+  handoff: { handoff_id: 'wa-carla-h', state: 'notified' },
 };
 
 type LeadRead = { data: unknown; error: { message: string } | null };
@@ -49,8 +50,8 @@ export const createClient = () => ({
     fixture.reads.push(`${name}:${args?.p_opportunity_id ?? args?.p_conversation_id ?? ''}`);
     switch (name) {
       case 'whatsapp_conversations': return { data: fixture.failList ? null : [...fixture.conversations], error: fixture.failList ? {} : null };
-      case 'whatsapp_conversation_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: true, can_release: false, last_command: null }, error: null };
-      case 'whatsapp_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: false, can_release: row.owner === 'human', last_command: null }, error: null };
+      case 'whatsapp_conversation_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: true, can_release: false, last_command: null, handoff: row.handoff, can_manage_handoff: true }, error: null };
+      case 'whatsapp_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: false, can_release: row.owner === 'human', last_command: null, handoff: row.handoff, can_manage_handoff: false }, error: null };
       case 'whatsapp_conversation_messages':
       case 'whatsapp_opportunity_messages': return { data: [{ message_id: 'fixture-message', direction: 'inbound', sender: 'customer', text: `Mensaje de ${row?.contact_name}`, sent_at: '2026-11-18T10:00:00Z', crm_seller_id: null, seller_name: null }], error: null };
       case 'whatsapp_lead_panel': {

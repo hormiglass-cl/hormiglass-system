@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHmac } from 'node:crypto';
 
-// CRM -> bot sender for revision 1.2b (chat.take / chat.release) and message.send. Pure and injectable:
+// CRM -> bot sender for revision 1.2b (chat.take / chat.release), message.send and (1.2d) handoff closure. Pure and injectable:
 // the route supplies the exact body bytes stored in the outbox.
 export const MAX_RESPONSE_BYTES = 8192;
 const MAX_ATTEMPTS = 3;
@@ -25,6 +25,20 @@ export function parseChatTarget(input: Record<string, unknown>): ChatTarget | nu
   if (conversationId === undefined) return typeof opportunityId === 'string' && UUID.test(opportunityId) ? { opportunityId } : null;
   if (opportunityId === undefined && typeof conversationId === 'string' && CONVERSATION_ID.test(conversationId)) return { conversationId };
   return null;
+}
+
+/** 1.2d closure of a chat's open handoff: «Atender» (acknowledge) or «Cerrar contingencia» (resolve). */
+export type HandoffAction = 'acknowledge' | 'resolve';
+export const HANDOFF_EVENT_TYPES: Record<HandoffAction, 'handoff.acknowledged' | 'handoff.resolved'> = {
+  acknowledge: 'handoff.acknowledged', resolve: 'handoff.resolved',
+};
+
+/** The user-session RPC that prepares (or reuses) the outbox event closing a chat target's open handoff. */
+export function handoffCommandRpc(target: ChatTarget, action: HandoffAction) {
+  const type = HANDOFF_EVENT_TYPES[action];
+  return 'opportunityId' in target
+    ? { name: 'whatsapp_handoff_command', args: { p_opportunity_id: target.opportunityId, p_type: type } }
+    : { name: 'whatsapp_conversation_handoff_command', args: { p_conversation_id: target.conversationId, p_type: type } };
 }
 
 // Off unless both values are valid; the outbound secret must differ from the inbound one.

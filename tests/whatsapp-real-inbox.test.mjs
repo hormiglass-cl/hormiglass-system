@@ -344,6 +344,76 @@ test('real inbox parity with isolated RPCs and transport', { timeout: 30000 }, a
     assert.deepEqual(opportunitySend, ['/api/integrations/whatsapp/messages', { opportunity_id: 'test-1', client_message_id: opportunitySend[1].client_message_id, text: 'Hola Ana' }]);
     assert.deepEqual(Object.keys(opportunitySend[1]), ['opportunity_id', 'client_message_id', 'text']);
   });
+  await t.test('1.2d T3: «Atender» and a confirmed «Cerrar contingencia» close the open handoff only after the bot confirms', async t => {
+    const { page, posts, list, row, chat } = await open(t, { width: 1440, height: 900 }, '#conversacion=wa-carla');
+    const carla = 'Carla Derivada';
+    await check(list.getByRole('listitem')).toHaveCount(2);
+    await page.evaluate(() => { const fixture = window.inboxFixture; fixture.conversations.push(fixture.handoff); window.dispatchEvent(new Event('focus')); });
+    const thread = chat(carla);
+    const header = thread.locator('header');
+    await check(header).toContainText('Derivación pendiente');
+    const handoff = thread.getByRole('region', { name: 'Derivación', exact: true });
+    const attend = handoff.getByRole('button', { name: 'Atender', exact: true });
+    const close = handoff.getByRole('button', { name: 'Cerrar contingencia', exact: true });
+    await check(attend).toBeVisible();
+    await check(close).toBeVisible();
+    // Each reply is what the route returns; `apply` is what the bot's 200 changed in the CRM.
+    const replies = [
+      { json: { status: 'rejected', error_code: 'invalid_transition' } },
+      { json: { status: 'applied', error_code: null }, apply: 'acknowledged' },
+      { json: { status: 'rejected', error_code: 'unknown_handoff' } },
+      { json: { status: 'applied', error_code: null }, apply: 'resolved' },
+    ];
+    const handoffPosts = [];
+    await page.route('**/api/integrations/whatsapp/handoff', async route => {
+      handoffPosts.push(route.request().postDataJSON());
+      const next = replies.shift();
+      if (next.apply) await page.evaluate(state => {
+        const fixture = window.inboxFixture;
+        if (state === 'resolved') fixture.conversations = fixture.conversations.filter(row => row !== fixture.handoff);
+        else fixture.handoff.handoff = { ...fixture.handoff.handoff, state };
+      }, next.apply);
+      await route.fulfill({ json: next.json });
+    });
+    // 409 invalid_transition: shown, nothing changes.
+    await attend.click();
+    await check(handoff.getByRole('alert')).toContainText('El asistente no aceptó el cambio de estado de la derivación.');
+    await check(handoff.getByRole('alert')).toContainText('Código: invalid_transition');
+    await check(header).toContainText('Derivación pendiente');
+    await check(attend).toBeVisible();
+    // 200: the state comes from the re-read, never from the click.
+    await attend.click();
+    await check(handoff.getByRole('status')).toHaveText('El asistente registró que atiendes la derivación.');
+    await check(header).toContainText('En atención');
+    await check(attend).toHaveCount(0);
+    // Closing needs confirmation; cancelling sends nothing.
+    await close.click();
+    const dialog = page.getByRole('dialog', { name: '¿Cerrar la contingencia?' });
+    await check(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    await check(dialog).toHaveCount(0);
+    assert.equal(handoffPosts.length, 2);
+    // 422 unknown_handoff: shown, the handoff stays open.
+    await close.click();
+    await dialog.getByRole('button', { name: 'Cerrar contingencia', exact: true }).click();
+    await check(handoff.getByRole('alert')).toContainText('El asistente no reconoce esta derivación.');
+    await check(handoff.getByRole('alert')).toContainText('Código: unknown_handoff');
+    await check(header).toContainText('En atención');
+    await close.click();
+    await dialog.getByRole('button', { name: 'Cerrar contingencia', exact: true }).click();
+    // Resolved without an opportunity: the conversation leaves the list.
+    await check(row(carla)).toHaveCount(0);
+    await check(list.getByRole('listitem')).toHaveCount(2);
+    assert.deepEqual(handoffPosts, [
+      { conversation_id: 'wa-carla', action: 'acknowledge' }, { conversation_id: 'wa-carla', action: 'acknowledge' },
+      { conversation_id: 'wa-carla', action: 'resolve' }, { conversation_id: 'wa-carla', action: 'resolve' },
+    ]);
+    assert.deepEqual(posts, [], 'no chat command or message was sent');
+    // A linked opportunity without a handoff shows no handoff controls.
+    await row(ana).click();
+    await check(chat(ana).getByRole('region', { name: 'Derivación', exact: true })).toHaveCount(0);
+    await check(chat(ana).locator('header')).not.toContainText(/Derivación|En atención/);
+  });
   await t.test('phone and medium desktop panes support keyboard navigation and preserve the draft', async t => {
     const { page, posts, list, row, chat, card, toggle } = await open(t, { width: 320, height: 500 });
     await row(ana).focus();

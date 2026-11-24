@@ -181,14 +181,18 @@ test('route reports result_unrecorded when the outcome cannot be stored', async 
 });
 
 // 1.2d: without a linked opportunity the chat is keyed by the bot's conversation_id.
+const noHandoff = { data: null, error: { code: 'P0001', message: 'no_open_handoff' } };
 const conversationBody = '{"schema_version":1,"protocol_revision":"1.2","event_id":"crm-2","type":"chat.take","occurred_at":"2026-11-24T12:00:00Z","data":{"conversation_id":"wa-chat:1","crm_seller_id":"00000000-0000-4000-8000-000000000002","ownership_version":0}}';
 test('1.2d: route takes a conversation without an opportunity through the conversation RPC and the same outbox send', async () => {
   configure();
-  const s = stubs({ rpc: () => ({ data: { event_id: 'crm-2', body: conversationBody, reused: false }, error: null }), bot: () => reply(200, { result: 'applied', ownership_version: 1 }) });
+  // No open handoff: the automatic acknowledgement (T3) is refused and nothing else is sent.
+  const s = stubs({ rpc: name => name === 'whatsapp_conversation_chat_command' ? { data: { event_id: 'crm-2', body: conversationBody, reused: false }, error: null } : noHandoff, bot: () => reply(200, { result: 'applied', ownership_version: 1 }) });
   const response = await post({ conversation_id: 'wa-chat:1', action: 'take' });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).status, 'applied');
-  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_conversation_chat_command', args: { p_conversation_id: 'wa-chat:1', p_type: 'chat.take' } }]);
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_conversation_chat_command', args: { p_conversation_id: 'wa-chat:1', p_type: 'chat.take' } },
+    { name: 'whatsapp_conversation_handoff_command', args: { p_conversation_id: 'wa-chat:1', p_type: 'handoff.acknowledged' } }]);
+  assert.equal(s.fetches.length, 2, 'one send and one recording');
   const [bot, result] = s.fetches;
   assert.equal(bot.target, url); assert.equal(bot.init.body, conversationBody, 'stored bytes, conversation_id in data');
   assert.ok(verifySignature(Buffer.from(conversationBody), bot.init.headers['X-CRM-Timestamp'], bot.init.headers['X-CRM-Signature'], secret, Number(bot.init.headers['X-CRM-Timestamp']) * 1000));
@@ -224,9 +228,12 @@ test('1.2d: route accepts exactly one valid chat key and maps conversation refus
 
 test('1.2d: an opportunity request keeps calling the opportunity RPC with the same arguments', async () => {
   configure();
-  const s = stubs({ rpc: () => ({ data: { event_id: 'crm-1', body, reused: false }, error: null }), bot: () => reply(200, { result: 'applied', ownership_version: 3 }) });
+  const s = stubs({ rpc: name => name === 'whatsapp_chat_command' ? { data: { event_id: 'crm-1', body, reused: false }, error: null } : noHandoff, bot: () => reply(200, { result: 'applied', ownership_version: 3 }) });
   const response = await post({ opportunity_id: op, action: 'take' });
   assert.equal(response.status, 200);
-  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_chat_command', args: { p_opportunity_id: op, p_type: 'chat.take' } }]);
+  assert.deepEqual(await response.json(), { event_id: 'crm-1', type: 'chat.take', status: 'applied', http_status: 200, error_code: null, holder_crm_seller_id: null, ownership_version: 3, owner: 'human' }, 'take outcome unchanged');
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_chat_command', args: { p_opportunity_id: op, p_type: 'chat.take' } },
+    { name: 'whatsapp_handoff_command', args: { p_opportunity_id: op, p_type: 'handoff.acknowledged' } }]);
   assert.equal(s.fetches[0].init.body, body);
+  assert.equal(s.fetches.length, 2, 'one send and one recording');
 });

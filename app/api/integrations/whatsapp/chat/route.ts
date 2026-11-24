@@ -1,10 +1,12 @@
 import { createClient } from '../../../../../lib/supabase/server';
-import { parseChatTarget, sendCrmEvent } from '../../../../../lib/integrations/whatsapp/crm-sender';
+import { handoffCommandRpc, parseChatTarget, sendCrmEvent } from '../../../../../lib/integrations/whatsapp/crm-sender';
 import { crmCommandsConfig, recordCommandResult } from '../../../../../lib/integrations/whatsapp/server';
 
 // Revision 1.2b: a seller or admin takes/releases the WhatsApp chat of an opportunity, or (1.2d)
 // of a handed-off conversation without one, keyed by its conversation_id.
 // The CRM state changes only after the bot confirms; the outbox row holds the exact bytes.
+// 1.2d: recording an applied chat.take queues the open handoff's acknowledgement while it is still
+// notified; it is sent here through the handoff command, and its outcome is reported alongside.
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const refused: Record<string, number> = {
@@ -38,5 +40,16 @@ export async function POST(request: Request) {
   const outcome = await recordCommandResult(config, data.event_id, sent);
   // The row stays `sending`; after 60 seconds a new click resends the same bytes.
   if (!outcome) return failure(503, 'result_unrecorded');
-  return Response.json(outcome, { headers: { 'Cache-Control': 'no-store' } });
+  let acknowledgement: { status: string; error_code: string | null } | undefined;
+  if (outcome.type === 'chat.take' && outcome.status === 'applied') {
+    // A refusal (no open handoff, already acknowledged, in progress) means there is nothing to send now.
+    const rpc = handoffCommandRpc(target, 'acknowledge');
+    const { data: queued, error: refusal } = await supabase.rpc(rpc.name, rpc.args);
+    if (!refusal && queued && typeof queued.event_id === 'string' && typeof queued.body === 'string') {
+      const recorded = await recordCommandResult(config, queued.event_id,
+        await sendCrmEvent({ url: config.bot.url, secret: config.bot.secret, body: queued.body }));
+      acknowledgement = recorded ? { status: recorded.status, error_code: recorded.error_code } : { status: 'unrecorded', error_code: null };
+    }
+  }
+  return Response.json(acknowledgement ? { ...outcome, acknowledgement } : outcome, { headers: { 'Cache-Control': 'no-store' } });
 }

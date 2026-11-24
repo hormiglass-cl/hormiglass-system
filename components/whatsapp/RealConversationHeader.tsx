@@ -1,7 +1,7 @@
 import type { Ref } from 'react';
 import { IdCard } from 'lucide-react';
-import { contactLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
-import { CodeStamp } from '../ui/crm';
+import { contactLabel, handoffLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
+import { CodeStamp, StatusBadge } from '../ui/crm';
 import { ContactAvatar } from './ChatPrimitives';
 
 export function RealConversationHeader({ conversation, detailsId, detailsOpen, onToggleDetails, headingRef, toggleRef }: {
@@ -12,7 +12,7 @@ export function RealConversationHeader({ conversation, detailsId, detailsOpen, o
   headingRef: Ref<HTMLHeadingElement>;
   toggleRef: Ref<HTMLButtonElement>;
 }) {
-  const { phone, code } = conversation;
+  const { phone, code, handoff } = conversation;
   const name = contactLabel(conversation);
   return <header className="flex min-h-[60px] shrink-0 items-center gap-3 border-b border-accent-line bg-accent-soft px-3 py-2 text-ink">
     <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -22,6 +22,7 @@ export function RealConversationHeader({ conversation, detailsId, detailsOpen, o
         <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium">
           {phone && phone !== name && <p className="t-num truncate" title={phone}>{phone}</p>}
           {code && <p className="truncate" title={code}><span className="sr-only">Oportunidad: </span><CodeStamp>{code}</CodeStamp></p>}
+          {handoff && <p><StatusBadge tone={handoff.state === 'acknowledged' ? 'info' : 'warning'}>{handoffLabel(handoff)}</StatusBadge></p>}
         </div>
       </div>
     </div>
