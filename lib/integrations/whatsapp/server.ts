@@ -84,7 +84,8 @@ export async function persistEvent(config: NonNullable<ReturnType<typeof receive
           valid = result.external_handoff_id === event.data.handoff_id
             && ['pending_routing', 'routed'].includes(result.routing_status)
             && ((event.data.kind === 'operational' && result.status === 'operational' && result.crm_case_id === null && result.crm_opportunity_id === null)
-              || (event.data.kind !== 'operational' && result.status === 'pending_association' && result.crm_case_id === null && result.crm_opportunity_id === null && result.routing_status === 'pending_routing')
+              || (event.data.kind !== 'operational' && result.status === 'pending_association' && result.crm_case_id === null && result.crm_opportunity_id === null
+                && (result.routing_status === 'pending_routing' || (event.protocol_revision === '1.2' && Object.hasOwn(event.data, 'crm_seller_id'))))
               || (event.data.kind === 'commercial' && result.status === 'associated' && result.crm_case_id === null && uuid(result.crm_opportunity_id))
               || (event.data.kind === 'complaint' && result.status === 'associated' && uuid(result.crm_case_id) && uuid(result.crm_opportunity_id)));
           break;

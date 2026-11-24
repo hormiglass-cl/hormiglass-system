@@ -89,7 +89,7 @@ SELECT pg_temp.assert_true((SELECT count(*)=1 FROM notificaciones WHERE mensaje=
 SELECT pg_temp.assert_true((SELECT release_reason='sla_expired' AND owner='bot' FROM whatsapp_ownership WHERE conversation_id='ownership12'),'S7 reason durable');
 SELECT pg_temp.reject12(jsonb_set(:'release_event'::jsonb||'{"event_id":"release12-conflict"}','{data,reason}','"seller_released"'),'ownership_conflict');
 SELECT pg_temp.reject12(:'release_event'::jsonb||'{"event_id":"release11-reason","protocol_revision":"1.1"}','invalid_event');
-SELECT pg_temp.receive(pg_temp.ev12('handoff12','handoff.created','{"handoff_id":"handoff12","kind":"commercial","area":"sales","reason":"human_requested","priority":"alta","description":"Quote"}')) AS handoff12 \gset
+SELECT pg_temp.receive(pg_temp.ev12('handoff12','handoff.created','{"handoff_id":"handoff12","kind":"commercial","area":"sales","reason":"human_requested","priority":"alta","description":"Quote"}'::jsonb||jsonb_build_object('crm_opportunity_id',:'v12_op'))) AS handoff12 \gset
 SELECT pg_temp.assert_true(:'handoff12'::jsonb->>'routing_status'='routed' AND :'handoff12'::jsonb->>'crm_opportunity_id'=:'v12_op','S8 identical linked handoff');
 SELECT whatsapp_complete_handoff('handoff12');
 SELECT pg_temp.assert_true((SELECT count(*)=1 FROM whatsapp_handoff_notifications WHERE external_handoff_id='handoff12'),'S8 dedup completion');
@@ -183,7 +183,7 @@ SELECT pg_temp.assert_true((SELECT modalidad_requerimiento='instalacion' AND tip
 SELECT pg_temp.receive(jsonb_set(:'lead_event'::jsonb || '{"event_id":"v12-defaults-correct","conversation_id":"v12-defaults"}','{data}',((:'lead_event'::jsonb->'data') - ARRAY['customer_type','company','urgency','address','city','commune']) || '{"lead_id":"v12-defaults","phone":"+56977777773","revision":2,"fulfillment":"pickup"}'));
 SELECT pg_temp.assert_true((SELECT tipo_venta='Suministro' AND modalidad_requerimiento='solo_material' AND forma_entrega='retiro_cliente' FROM oportunidades WHERE id=(:'defaults'::jsonb->>'crm_opportunity_id')::uuid),'S4 new default provenance permits later sent fields');
 -- The 1.2 complaint still reuses the single explicit-folio Postventa path.
-SELECT pg_temp.receive(pg_temp.ev12('claim12','handoff.created','{"handoff_id":"claim12","kind":"complaint","reason":"damaged_glass","priority":"alta","description":"1.2 claim"}')) AS claim12 \gset
+SELECT pg_temp.receive(pg_temp.ev12('claim12','handoff.created','{"handoff_id":"claim12","kind":"complaint","reason":"damaged_glass","priority":"alta","description":"1.2 claim"}'::jsonb||jsonb_build_object('crm_opportunity_id',:'v12_op'),'v12-claim')) AS claim12 \gset
 SELECT whatsapp_complete_handoff('claim12');
 SELECT pg_temp.assert_true((SELECT folio='PV-WA-'||id::text AND oportunidad_id=:'v12_op' FROM postventa_casos WHERE id=(:'claim12'::jsonb->>'crm_case_id')::uuid),'S8 complaint folio and association');
 SELECT pg_temp.receive(pg_temp.ev12('operational12','handoff.created','{"handoff_id":"operational12","kind":"operational","area":"finance","reason":"payment_question","priority":"baja","description":"Finance"}')) AS operational12 \gset

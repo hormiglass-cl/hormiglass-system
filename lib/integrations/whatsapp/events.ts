@@ -55,9 +55,16 @@ export function validEvent(v: unknown): v is WhatsAppEvent {
       return only(d, r12 ? [...leadKeys, ...Object.keys(lead12)] : leadKeys) && (!r12 || Object.keys(lead12).every(k => optional(d, k, lead12[k])))
         && id(d.lead_id) && version(d.revision) && phone(d.phone) && text(d.name, 200) && (d.rut === undefined || text(d.rut, 32)) && uuid(d.crm_seller_id) && text(d.title, 200) && text(d.requirement, 16000);
     case 'handoff.created':
-      // Revision 1.2 keeps the 1.1 handoff rules unchanged (S8).
       if (v.protocol_revision === '1.1' || r12) {
-        return only(d, ['handoff_id', 'kind', 'area', 'reason', 'priority', 'description', 'crm_opportunity_id', 'postventa_type']) && id(d.handoff_id) && text(d.description, 16000)
+        // 1.2d: commercial and complaint handoffs carry exactly one routing key; the rotation
+        // seller comes with the customer's phone and optional name. Operational carries none.
+        const routing = !r12 || (d.kind === 'operational'
+          ? !['crm_seller_id', 'phone', 'name'].some(k => Object.hasOwn(d, k))
+          : Object.hasOwn(d, 'crm_opportunity_id') !== Object.hasOwn(d, 'crm_seller_id')
+            && (Object.hasOwn(d, 'crm_seller_id')
+              ? uuid(d.crm_seller_id) && phone(d.phone) && optional(d, 'name', n => text(n, 200))
+              : !Object.hasOwn(d, 'phone') && !Object.hasOwn(d, 'name')));
+        return routing && only(d, ['handoff_id', 'kind', 'area', 'reason', 'priority', 'description', 'crm_opportunity_id', 'postventa_type', ...(r12 ? ['crm_seller_id', 'phone', 'name'] : [])]) && id(d.handoff_id) && text(d.description, 16000)
           && typeof d.reason === 'string' && d.reason.length <= 64 && /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(d.reason)
           && typeof d.priority === 'string' && ['urgente', 'alta', 'media', 'baja'].includes(d.priority)
           && (d.crm_opportunity_id === undefined || uuid(d.crm_opportunity_id))

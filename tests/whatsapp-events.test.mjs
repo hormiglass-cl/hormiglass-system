@@ -313,14 +313,31 @@ test('1.2 S7: ownership.taken accepts crm source under 1.2 only; released requir
   calls = []; await expectError(req(released('1.1', { reason: 'sla_expired' })), 400, 'invalid_event');
   const legacy = released('1.1', { reason: 'sla_expired' }); delete legacy.protocol_revision; calls = []; await expectError(req(legacy), 400, 'invalid_event');
 });
-test('1.2 S8: handoff.created under 1.2 follows the 1.1 rules and result', async () => {
-  const e = { ...lead(), protocol_revision: '1.2', type: 'handoff.created', data: { handoff_id: 'h', kind: 'commercial', area: 'sales', reason: 'human_requested', priority: 'alta', description: 'Help' } };
-  const result = { event_id: 'evt-1', external_handoff_id: 'h', crm_case_id: null, crm_opportunity_id: null, status: 'pending_association', routing_status: 'pending_routing' };
+test('1.2d S1: 1.2 handoff.created carries exactly one routing key; 1.1 is unchanged', async () => {
+  const base = { handoff_id: 'h', kind: 'commercial', area: 'sales', reason: 'human_requested', priority: 'alta', description: 'Help' };
+  const seller = '6f1c2a34-5b6d-4e7f-8a9b-0c1d2e3f4a5b';
+  const op = '20000000-0000-4000-8000-000000000001';
+  const e = data => ({ ...lead(), protocol_revision: '1.2', type: 'handoff.created', data: { ...base, ...data } });
+  const result = { event_id: 'evt-1', external_handoff_id: 'h', crm_case_id: null, crm_opportunity_id: null, status: 'pending_association', routing_status: 'routed' };
+  const associated = { ...result, crm_opportunity_id: op, status: 'associated' };
+  for (const [data, reply] of [[{ crm_seller_id: seller, phone: '+56911112222', name: 'Ana' }, result], [{ crm_seller_id: seller, phone: '+56911112222' }, result],
+    [{ crm_opportunity_id: op }, associated], [{ kind: 'complaint', area: 'claims', crm_seller_id: seller, phone: '+56911112222' }, result]]) {
+    globalThis.fetch = async () => Response.json(reply);
+    const r = await POST(req(e(data))); assert.equal(r.status, 200, JSON.stringify(data)); assert.deepEqual(await r.json(), reply);
+  }
   globalThis.fetch = async () => Response.json(result);
-  const r = await POST(req(e)); assert.equal(r.status, 200); assert.deepEqual(await r.json(), result);
+  assert.equal((await POST(req(e({ crm_opportunity_id: op })))).status, 503, 'routed without an opportunity needs crm_seller_id');
   const { routing_status: _, ...withoutRouting } = result;
   globalThis.fetch = async () => Response.json(withoutRouting);
-  assert.equal((await POST(req(e))).status, 503);
-  const legacyShape = { ...e, data: { handoff_id: 'h', kind: 'complaint', description: 'x' } };
-  calls = []; await expectError(req(legacyShape), 400, 'invalid_event');
+  assert.equal((await POST(req(e({ crm_opportunity_id: op })))).status, 503);
+  for (const data of [{}, { crm_seller_id: seller, phone: '+56911112222', crm_opportunity_id: op }, { crm_seller_id: seller }, { crm_seller_id: seller, phone: '911112222' },
+    { crm_seller_id: 'not-a-uuid', phone: '+56911112222' }, { crm_seller_id: seller, phone: '+56911112222', name: 'n'.repeat(201) }, { crm_opportunity_id: op, phone: '+56911112222' },
+    { kind: 'operational', area: 'finance', phone: '+56911112222' }]) {
+    calls = []; await expectError(req(e(data)), 400, 'invalid_event');
+  }
+  calls = []; await expectError(req({ ...e({}), data: { handoff_id: 'h', kind: 'complaint', description: 'x' } }), 400, 'invalid_event');
+  const v11 = { ...e({}), protocol_revision: '1.1' };
+  globalThis.fetch = async () => Response.json({ ...result, routing_status: 'pending_routing' });
+  assert.equal((await POST(req(v11))).status, 200, '1.1 without a routing key still accepted');
+  calls = []; await expectError(req({ ...v11, data: { ...base, crm_seller_id: seller, phone: '+56911112222' } }), 400, 'invalid_event');
 });
