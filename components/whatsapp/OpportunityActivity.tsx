@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { createClient } from '../../lib/supabase/client';
 import { useConversations } from '../../lib/whatsapp/store';
@@ -9,6 +9,9 @@ import { ChatOwnershipSection } from './ChatOwnershipControl';
 import { ChatWorkspace } from './ChatWorkspace';
 import { DemoNotice } from './InboxParts';
 import { WhatsAppHistorySection } from './WhatsAppHistory';
+import { OpportunityChatPanel } from './OpportunityChatPanel';
+import { ChatComposer } from './ChatComposer';
+import type { WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
 
 export function UnlinkedChat({ onDemo }: { onDemo: () => void }) {
   return <EmptyState title="No hay un chat de WhatsApp vinculado" description="Esta venta real no está conectada a WhatsApp. Puedes explorar una conversación ficticia sin vincularla ni modificar la oportunidad." action={<Button onClick={onDemo}>Ver conversación demo sin vincular</Button>} />;
@@ -22,14 +25,22 @@ export function CapturedDataPending() {
  * Key this component by opportunity ID: changing records resets tab and demo opt-in.
  * With `supabase` and `opportunityId`, a linked chat shows its ownership control; unlinked keeps the demo.
  */
-export function OpportunityActivity({ children, onClose, supabase, opportunityId }: {
+export function OpportunityActivity({ children, onClose, onTabChange, sellerName, supabase, opportunityId, contactName, opportunityCode }: {
   children: ReactNode;
   onClose: () => void;
+  /** Reports the active tab (also on mount) so the host can show its Actividad-only controls. */
+  onTabChange?: (tab: string) => void;
+  /** Name shown on a reply until the stored copy replaces it. */
+  sellerName?: string | null;
   supabase?: ReturnType<typeof createClient>;
   opportunityId?: string;
+  contactName?: string | null;
+  opportunityCode?: string | null;
 }) {
   const [tab, setTab] = useState('activity');
   const [demo, setDemo] = useState(false);
+  const [sent, setSent] = useState<WhatsAppHistoryRecord[]>([]);
+  useEffect(() => { onTabChange?.(tab); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   const { chats, openChat } = useConversations();
   const demoChat = chats.find(chat => chat.id === 'demo-1');
   const unlinked = demo ? <>
@@ -44,10 +55,13 @@ export function OpportunityActivity({ children, onClose, supabase, opportunityId
       {tab === 'whatsapp' && <Button size="sm" onClick={onClose} aria-label="Cerrar oportunidad">Cerrar</Button>}
     </div>
     {tab === 'activity' ? children : <div role="tabpanel" aria-label="WhatsApp" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-      {supabase && opportunityId ? <>
-        <ChatOwnershipSection supabase={supabase} opportunityId={opportunityId} fallback={unlinked} />
-        <WhatsAppHistorySection supabase={supabase} opportunityId={opportunityId} />
-      </> : unlinked}
+      {supabase && opportunityId ? <ChatOwnershipSection supabase={supabase} opportunityId={opportunityId} fallback={unlinked} renderContent={control =>
+        <OpportunityChatPanel contactName={contactName} opportunityCode={opportunityCode}>
+          {control}
+          <WhatsAppHistorySection supabase={supabase} opportunityId={opportunityId} pending={sent} />
+          <ChatComposer opportunityId={opportunityId} sellerName={sellerName} onSent={(message) => setSent((current) => [...current, message])} />
+        </OpportunityChatPanel>
+      } /> : unlinked}
     </div>}
   </>;
 }

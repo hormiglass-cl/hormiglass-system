@@ -97,27 +97,31 @@ export function ChatOwnershipControl({ state, sending = false, feedback, onActio
     ? `Atendido por ${state.holder_name ?? 'un vendedor sin cuenta en el CRM'}`
     : 'Asistente (bot)';
 
-  return <section aria-label="Atención del chat" className="rounded-control border border-line bg-surface p-3 text-sm text-ink">
-    <h3 className="font-semibold">Atención del chat</h3>
-    <p className="mt-1 text-xs text-ink-muted">Ahora: <span className="font-semibold text-ink">{holder}</span></p>
+  return <section aria-label="Atención del chat" className={`shrink-0 border-b px-4 py-2 text-sm ${state.owner === 'human' ? 'border-success-line bg-success-soft text-success' : 'border-info-line bg-info-soft text-info'}`}>
+    <h3 className="sr-only">Atención del chat</h3>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <p className="min-w-0 flex-1 text-[13px] [overflow-wrap:anywhere]">Ahora: <span className="font-semibold">{holder}</span></p>
+      {(allowed('take') || allowed('release') || retry) && <div className="flex flex-wrap gap-2">
+        {retry && <Button size="sm" className="rounded-full" variant="primary" disabled={sending} aria-label={retry === 'take' ? 'Reintentar tomar el chat' : 'Reintentar liberar el chat'} onClick={() => onAction(retry)}>Reintentar</Button>}
+        {allowed('take') && retry !== 'take' && <Button size="sm" className="rounded-full" variant="primary" disabled={sending} onClick={() => onAction('take')}>Tomar chat</Button>}
+        {allowed('release') && retry !== 'release' && <Button size="sm" className="rounded-full" disabled={sending} onClick={() => onAction('release')}>Liberar chat</Button>}
+      </div>}
+    </div>
     {sending && <p role="status" className="mt-2 text-xs text-ink-muted">Enviando al asistente…</p>}
     {message && <div role={message.tone} className={`mt-2 text-xs ${message.tone === 'alert' ? 'text-danger' : 'text-ink-muted'}`}>
       <p>{message.text}</p>
       {message.code && <p className="mt-0.5 text-ink-muted">Código: {message.code}</p>}
     </div>}
-    {(allowed('take') || allowed('release') || retry) && <div className="mt-2 flex flex-wrap gap-2">
-      {retry && <Button size="sm" variant="primary" disabled={sending} aria-label={retry === 'take' ? 'Reintentar tomar el chat' : 'Reintentar liberar el chat'} onClick={() => onAction(retry)}>Reintentar</Button>}
-      {allowed('take') && retry !== 'take' && <Button size="sm" variant="primary" disabled={sending} onClick={() => onAction('take')}>Tomar chat</Button>}
-      {allowed('release') && retry !== 'release' && <Button size="sm" disabled={sending} onClick={() => onAction('release')}>Liberar chat</Button>}
-    </div>}
   </section>;
 }
 
 /** Key by opportunity ID. Renders `fallback` when the opportunity has no WhatsApp lead link. */
-export function ChatOwnershipSection({ supabase, opportunityId, fallback = null }: {
+export function ChatOwnershipSection({ supabase, opportunityId, fallback = null, renderContent = content => content }: {
   supabase: ReturnType<typeof createClient>;
   opportunityId: string;
   fallback?: ReactNode;
+  /** Compose the independent history even while ownership is loading or unavailable. */
+  renderContent?: (control: ReactNode) => ReactNode;
 }) {
   const [state, setState] = useState<ChatState | null | undefined>(undefined);
   const [loadError, setLoadError] = useState('');
@@ -173,10 +177,11 @@ export function ChatOwnershipSection({ supabase, opportunityId, fallback = null 
     setReloadKey((key) => key + 1);
   };
 
-  if (state === undefined) return null;
-  if (state === null) return loadError ? <p role="alert" className="text-xs text-danger">{loadError}</p> : <>{fallback}</>;
-  return <>
-    {loadError && <p role="alert" className="text-xs text-danger">{loadError}</p>}
-    <ChatOwnershipControl state={state} sending={sending} feedback={feedback} onAction={(action) => void run(action)} />
-  </>;
+  // Only a successful null response proves the chat is unlinked. A transient
+  // ownership failure must not remove the independently fetched message history.
+  if (state === null && !loadError) return <>{fallback}</>;
+  return <>{renderContent(<>
+    {loadError && <p role="alert" className="px-4 py-2 text-xs text-danger">{loadError}</p>}
+    {state && <ChatOwnershipControl state={state} sending={sending} feedback={feedback} onAction={(action) => void run(action)} />}
+  </>)}</>;
 }

@@ -1,0 +1,339 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { expect } from '@playwright/test';
+import { chromium } from 'playwright';
+import { isolatedFrameCss } from './whatsapp-visual.mjs';
+
+const require = createRequire(import.meta.url);
+const root = path.resolve(import.meta.dirname, '..');
+
+// Bundle just the inbox and use the same shell budget as the demo harness. No Next dev server or auth.
+async function serveInbox(t) {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'whatsapp-real-inbox-'));
+  let server, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally {
+      if (server?.listening) await new Promise(resolve => server.close(resolve));
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+  const loader = path.join(scratch, 'loader.cjs');
+  await writeFile(loader, `const ts = require(${JSON.stringify(require.resolve('typescript'))});
+module.exports = function(source) { return ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText; };`);
+  const cssLoader = path.join(scratch, 'css.cjs');
+  await writeFile(cssLoader, `module.exports = function(source) {
+  const context = Object.create(this);
+  Object.defineProperties(context, {
+    currentTraceSpan: {value: require(${JSON.stringify(require.resolve('next/dist/trace'))}).trace('isolated-inbox-css')},
+    getOptions: {value: () => ({esModule:false, modules:{localIdentName:'inbox__[local]', getLocalIdent:(_, __, name) => 'inbox__' + name}, postcss:async () => ({postcss:require(${JSON.stringify(require.resolve('postcss'))})})})}
+  });
+  return require(${JSON.stringify(require.resolve('next/dist/build/webpack/loaders/css-loader/src/index.js'))}).default.call(context, source);
+};`);
+  const styleLoader = path.join(scratch, 'style.cjs');
+  await writeFile(styleLoader, `module.exports = function() {}; module.exports.pitch = function(request) { return 'const css = require(' + JSON.stringify('!!' + request) + '); const style = document.createElement("style"); style.textContent = css.toString(); document.head.appendChild(style); module.exports = css.locals;'; };`);
+  const entry = path.join(root, 'tests/fixtures/whatsapp-real-inbox-entry.tsx');
+  const { webpack } = require('next/dist/compiled/webpack/webpack');
+  const compiler = webpack({ mode: 'development', devtool: false, entry,
+    output: { path: scratch, filename: 'inbox.js' },
+    resolve: { extensions: ['.tsx', '.ts', '.js'], modules: [path.join(root, 'node_modules')], alias: {
+      [path.join(root, 'lib/supabase/client')]: entry,
+      [path.join(root, 'lib/context/AuthContext')]: entry,
+    } },
+    module: { rules: [
+      { test: /\.module\.css$/, use: [styleLoader, cssLoader] },
+      { test: /\.tsx?$/, include: [path.join(root, 'components'), path.join(root, 'lib'), path.dirname(entry)], use: loader },
+    ] },
+    plugins: [new webpack.DefinePlugin({ 'process.env': JSON.stringify({ NODE_ENV: 'development' }) })],
+    optimization: { minimize: false }, cache: false,
+  });
+  await new Promise((resolve, reject) => compiler.run((error, stats) => compiler.close(() => {
+    if (error || stats.hasErrors()) reject(error ?? new Error(stats.toString({ all: false, errors: true })));
+    else resolve();
+  })));
+  const postcss = require('postcss');
+  const tailwind = require('@tailwindcss/postcss');
+  const globals = path.join(root, 'app/globals.css');
+  const source = (await readFile(globals, 'utf8')).replace('@import "tailwindcss";', '@import "tailwindcss" source(none);\n@source "../components/whatsapp";\n@source "../components/ui";');
+  const { css } = await postcss([tailwind()]).process(source, { from: globals });
+  const bundle = await readFile(path.join(scratch, 'inbox.js'));
+  const assets = new Map([
+    ['/', ['text/html', '<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><link rel="stylesheet" href="/inbox.css"></head><body><main id="inbox"></main><script src="/inbox.js"></script></body></html>']],
+    ['/inbox.js', ['text/javascript', bundle]],
+    ['/inbox.css', ['text/css', css.replace(/@font-face\s*\{[^}]*\}/g, '') + isolatedFrameCss]],
+  ]);
+  server = createServer((req, res) => {
+    const asset = assets.get(req.url);
+    res.writeHead(asset ? 200 : 404, { 'Content-Type': `${asset?.[0] ?? 'text/plain'}; charset=utf-8` });
+    res.end(asset?.[1] ?? 'Not found');
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ headless: true });
+  return async (test, viewport) => {
+    const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
+    const posts = [], unexpected = [], errors = [];
+    test.after(async () => {
+      await context.close();
+      assert.deepEqual(unexpected, [], 'No non-fixture network requests');
+      assert.deepEqual(errors, [], 'No frontend errors');
+    });
+    await context.route('**/*', route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin === origin && req.method() === 'GET' && assets.has(url.pathname)) return route.continue();
+      if (url.origin === origin && req.method() === 'POST' && ['/api/integrations/whatsapp/chat', '/api/integrations/whatsapp/messages'].includes(url.pathname)) {
+        posts.push([url.pathname, req.postDataJSON()]);
+        return route.fulfill({ json: url.pathname.endsWith('/chat') ? { status: 'applied' } : { result: 'sent', message_id: 'fixture-sent' } });
+      }
+      unexpected.push(`${req.method()} ${req.url()}`);
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(origin);
+    const list = page.getByRole('region', { name: 'Chats', exact: true });
+    const row = name => list.getByRole('button', { name: new RegExp(name) });
+    const chat = name => page.getByRole('region', { name: `Chat de WhatsApp · ${name}`, exact: true });
+    const card = page.getByRole('region', { name: 'Ficha del cliente', exact: true });
+    const toggle = name => chat(name).getByRole('button', { name: 'Ficha del cliente', exact: true });
+    return { page, posts, list, row, chat, card, toggle };
+  };
+}
+
+const ana = 'Ana Ejemplo', bruno = 'Bruno Ejemplo';
+const check = expect.configure({ timeout: 2000 });
+
+test('real inbox parity with isolated RPCs and transport', { timeout: 30000 }, async t => {
+  const open = await serveInbox(t);
+  await t.test('preserves list search, ownership filters, RPC order and existing chat behavior', async t => {
+    const { page, posts, list, row, chat } = await open(t, { width: 1440, height: 900 });
+    await check(row(ana)).toContainText('Asistente: ¿En qué te ayudo?');
+    await check(row(bruno)).toContainText('Sin mensajes todavía');
+    const results = list.getByRole('listitem');
+    await check(results).toHaveCount(2);
+    await check(results.first()).toContainText(ana);
+    await check(results.last()).toContainText(bruno);
+    const filters = list.getByRole('group', { name: 'Filtrar chats' });
+    await check(filters.getByRole('button')).toHaveText(['Todas', 'Con el asistente', 'Con vendedor']);
+    await filters.getByRole('button', { name: 'Con vendedor' }).click();
+    await check(results).toHaveCount(1);
+    await check(results.first()).toContainText(bruno);
+    assert.deepEqual(posts, []);
+    const search = list.getByRole('searchbox', { name: 'Buscar conversaciones' });
+    await search.fill(' OP-101 ');
+    await check(list.getByText('Sin resultados')).toBeVisible();
+    await filters.getByRole('button', { name: 'Con el asistente' }).click();
+    await check(results).toHaveCount(1);
+    await check(results.first()).toContainText(ana);
+    await search.fill('+56 9 0000');
+    await check(row(ana)).toBeVisible();
+    await search.fill('proyecto norte');
+    await check(row(ana)).toBeVisible();
+    await search.fill('ana ejemplo');
+    await check(row(ana)).toBeVisible();
+    await page.evaluate(() => { window.inboxFixture.failList = true; window.dispatchEvent(new Event('focus')); });
+    await check(list.getByRole('alert')).toHaveText('No se pudieron cargar las conversaciones.');
+    await check(results).toHaveCount(1);
+    await check(row(ana)).toBeVisible();
+    await page.evaluate(() => { window.inboxFixture.failList = false; window.dispatchEvent(new Event('focus')); });
+    await check(list.getByRole('alert')).toHaveCount(0);
+    await row(ana).click();
+    const thread = chat(ana);
+    await check(thread.getByRole('region', { name: 'Atención del chat' })).toHaveText('Atención del chatAhora: Asistente (bot)');
+    await check(thread.getByRole('button', { name: 'Tomar chat' })).toHaveCount(0);
+    await check(thread.getByRole('list', { name: 'Historial de WhatsApp' })).toContainText('Mensaje de Ana Ejemplo');
+    const composer = thread.getByRole('textbox', { name: 'Mensaje de WhatsApp' });
+    const send = thread.getByRole('button', { name: 'Enviar', exact: true });
+    await check(composer).toBeEnabled();
+    await check(send).toBeDisabled();
+    assert.deepEqual(posts, []);
+    await composer.fill('Mensaje aislado');
+    await send.click();
+    await check(thread.getByText('Mensaje aislado', { exact: true })).toBeVisible();
+    await check(composer).toHaveValue('');
+    const [message] = posts;
+    assert.deepEqual(message, ['/api/integrations/whatsapp/messages', { opportunity_id: 'test-1', client_message_id: message[1].client_message_id, text: 'Mensaje aislado' }]);
+    assert.match(message[1].client_message_id, /^[\da-f-]{36}$/i);
+    await search.fill('');
+    await filters.getByRole('button', { name: 'Todas' }).click();
+    await row(bruno).click();
+    const attention = chat(bruno).getByRole('region', { name: 'Atención del chat' });
+    await check(attention).toContainText('Ahora: Atendido por Eva Ejemplo');
+    await attention.getByRole('button', { name: 'Liberar chat' }).click();
+    await check(attention.getByRole('status')).toHaveText('El asistente confirmó el cambio.');
+    assert.deepEqual(posts, [message, ['/api/integrations/whatsapp/chat', { opportunity_id: 'test-2', action: 'release' }]]);
+    await list.getByRole('button', { name: 'Ver demo' }).click();
+    assert.equal(await page.evaluate(() => window.inboxFixture.demoOpened), true);
+  });
+  await t.test('shows actual identity, status and allowed data in the wide card, without demo controls', async t => {
+    const { page, posts, list, row, chat, card, toggle } = await open(t, { width: 1440, height: 900 });
+    await row(ana).click();
+    const header = chat(ana).locator('header');
+    await check(header.getByRole('heading', { name: ana })).toBeVisible();
+    await check(header).toContainText('+56 9 0000 0101');
+    await check(header).toContainText('OP-101');
+    await check(card).toBeVisible();
+    await check(toggle(ana)).toHaveAttribute('aria-expanded', 'true');
+    await check(card).toContainText(ana);
+    await check(card).toContainText('+56 9 0000 0101');
+    await check(card).toContainText('OP-101');
+    await check(card).toContainText('Proyecto Norte');
+    await check(chat(ana).locator('header + section[aria-label="Atención del chat"]')).toBeVisible();
+    const [left, center, right] = await Promise.all([list.boundingBox(), chat(ana).boundingBox(), card.boundingBox()]);
+    assert.ok(left.x + left.width <= center.x && center.x + center.width <= right.x, 'three panes sit side by side');
+    const close = card.getByRole('button', { name: 'Cerrar ficha del cliente' });
+    await close.focus();
+    await page.keyboard.press('Enter');
+    await check(card).toBeHidden();
+    await check(toggle(ana)).toBeFocused();
+    await check(toggle(ana)).toHaveAttribute('aria-expanded', 'false');
+    await check(list).toBeVisible();
+    await page.keyboard.press('Enter');
+    await check(card).toBeVisible();
+    await row(bruno).click();
+    await check(card).toContainText(bruno);
+    await check(card).toContainText('OP-202');
+    await check(card).not.toContainText('+56 9 0000 0101');
+    await check(card).not.toContainText('Teléfono');
+    await check(row(bruno)).toContainText('Atiende Eva Ejemplo');
+    // Changing the sidebar budget at the same desktop viewport must change the pane mode.
+    await page.locator('#inbox').evaluate(node => { node.style.marginLeft = '350px'; });
+    await check(list).toBeHidden();
+    await check(card).toBeVisible();
+    await check(page.getByText(/no leíd|esperando vendedor|hace \d+ min|míos|cerrada|adjuntar|enviar ficha técnica/i)).toHaveCount(0);
+    assert.deepEqual(posts, []);
+  });
+  await t.test('targets the selected opportunity and its linked quote tab', async t => {
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 });
+    const opportunity = card.getByRole('link', { name: 'Abrir oportunidad', exact: true });
+    const quote = card.getByRole('link', { name: 'Cotizar', exact: true });
+    for (const [name, id] of [[ana, 'test-1'], [bruno, 'test-2']]) {
+      await row(name).click();
+      await check(opportunity).toHaveAttribute('href', `/ventas?oportunidad=${id}`);
+      await check(quote).toHaveAttribute('href', `/ventas?oportunidad=${id}&tab=cotizaciones`);
+    }
+    // Observe the browser's navigation without standing up or simulating the Ventas page.
+    await page.route('**/ventas?**', route => route.fulfill({ status: 204 }));
+    for (const [link, href] of [[opportunity, '/ventas?oportunidad=test-2'], [quote, '/ventas?oportunidad=test-2&tab=cotizaciones']]) {
+      const [request] = await Promise.all([
+        page.waitForRequest(req => req.isNavigationRequest() && new URL(req.url()).pathname === '/ventas'),
+        link.click(),
+      ]);
+      assert.equal(request.method(), 'GET');
+      assert.equal(request.url(), new URL(href, page.url()).href);
+    }
+    assert.deepEqual(posts, []);
+  });
+  await t.test('shows captured RPC values without exposing pending corrections', async t => {
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 });
+    await row(ana).click();
+    const captured = card.getByRole('region', { name: 'El asistente capturó' });
+    await check(captured.getByRole('definition')).toHaveText(['Radier para bodega', 'Suministro de hormigón', 'No', 'Revisar acceso por portón lateral']);
+    await check(card.getByText('Fecha deseada')).toHaveCount(0);
+    await check(card.getByText(/corrección|título anterior/i)).toHaveCount(0);
+    await check(card.getByRole('button')).toHaveCount(1);
+    await check(card.getByRole('button', { name: 'Cerrar ficha del cliente' })).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => window.inboxFixture.leadReads), ['test-1']);
+    assert.deepEqual(posts, []);
+  });
+  await t.test('clears captured data immediately and ignores a late reply for the previous row', async t => {
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 });
+    await row(ana).click();
+    await check(card.getByText('Radier para bodega', { exact: true })).toBeVisible();
+    await page.evaluate(() => {
+      window.inboxFixture.holdLead = 'test-2';
+      window.inboxFixture.leadPanels['test-2'] = { data: { record: { requirement: 'Respuesta anterior de Bruno' } }, error: null };
+    });
+    await row(bruno).click();
+    await check(card.getByRole('status')).toHaveText('Cargando datos capturados…');
+    await check(card.getByText('Radier para bodega', { exact: true })).toHaveCount(0);
+    await check.poll(() => page.evaluate(() => typeof window.inboxFixture.releaseLead)).toBe('function');
+    await row(ana).click();
+    await check(card.getByText('Radier para bodega', { exact: true })).toBeVisible();
+    await page.evaluate(async () => {
+      const fixture = window.inboxFixture;
+      fixture.holdLead = null;
+      delete fixture.leadPanels['test-2'];
+      fixture.releaseLead();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await check(card.getByText('Respuesta anterior de Bruno', { exact: true })).toHaveCount(0);
+    await check(card.getByText('Radier para bodega', { exact: true })).toBeVisible();
+    await row(bruno).click();
+    await check(card.getByText('No hay datos capturados para esta oportunidad.', { exact: true })).toBeVisible();
+    await check(card.getByText('Radier para bodega', { exact: true })).toHaveCount(0);
+    assert.deepEqual(await page.evaluate(() => window.inboxFixture.leadReads), ['test-1', 'test-2', 'test-1', 'test-2']);
+    assert.deepEqual(posts, []);
+  });
+  await t.test('keeps the opportunity link for finance and handles a failed checked read', async t => {
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 });
+    await page.evaluate(() => {
+      window.inboxFixture.role = 'finanzas';
+      window.inboxFixture.leadPanels['test-2'] = { data: { record: { requirement: 'No mostrar este valor' } }, error: { message: 'forbidden' } };
+    });
+    await row(ana).click();
+    await check(card.getByText('Radier para bodega', { exact: true })).toBeVisible();
+    await check(card.getByRole('link', { name: 'Cotizar', exact: true })).toHaveCount(0);
+    await row(bruno).click();
+    await check(card.getByRole('alert')).toHaveText('No se pudieron cargar los datos capturados. Vuelve a abrir la ficha para reintentar.');
+    await check(card.getByText(/Radier para bodega|No mostrar este valor|forbidden/)).toHaveCount(0);
+    await check(card.getByRole('link', { name: 'Abrir oportunidad', exact: true })).toHaveAttribute('href', '/ventas?oportunidad=test-2');
+    await check(card.getByRole('link', { name: 'Cotizar', exact: true })).toHaveCount(0);
+    assert.deepEqual(posts, []);
+  });
+  await t.test('phone and medium desktop panes support keyboard navigation and preserve the draft', async t => {
+    const { page, posts, list, row, chat, card, toggle } = await open(t, { width: 320, height: 500 });
+    await row(ana).focus();
+    await page.keyboard.press('Enter');
+    await check(chat(ana)).toBeVisible();
+    await check(list).toBeHidden();
+    await check(card).toBeHidden();
+    await check(chat(ana).getByRole('heading', { name: ana })).toBeFocused();
+    await check.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    const [threadBox, composeBox, toggleBox] = await Promise.all([
+      chat(ana).boundingBox(), chat(ana).getByRole('form', { name: 'Responder por WhatsApp' }).boundingBox(), toggle(ana).boundingBox(),
+    ]);
+    assert.ok(threadBox.y + threadBox.height >= composeBox.y + composeBox.height, 'composer fits short phone viewport');
+    assert.ok(toggleBox.width <= 45 && toggleBox.height >= 40, 'narrow chat uses a compact icon with a usable hit area');
+    const composer = chat(ana).getByRole('textbox', { name: 'Mensaje de WhatsApp' });
+    await composer.fill('Borrador sin enviar');
+    await toggle(ana).focus();
+    await page.keyboard.press('Enter');
+    await check(card).toBeVisible();
+    await check(chat(ana)).toBeHidden();
+    await check(card.getByRole('link', { name: 'Abrir oportunidad' })).toBeVisible();
+    await check(card.getByText('Radier para bodega', { exact: true })).toBeVisible();
+    await check.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await check(card.getByRole('button', { name: 'Cerrar ficha del cliente' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await check(card).toBeHidden();
+    await check(toggle(ana)).toBeFocused();
+    await check(composer).toHaveValue('Borrador sin enviar');
+    await page.getByRole('button', { name: 'Volver a la lista' }).focus();
+    await page.keyboard.press('Enter');
+    await check(list).toBeVisible();
+    await check(chat(ana)).toBeHidden();
+    await check(row(ana)).toBeFocused();
+    await check(row(ana)).toHaveAttribute('aria-pressed', 'true');
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await check(list).toBeVisible();
+    await check(chat(ana)).toBeVisible();
+    await check(card).toBeHidden();
+    await toggle(ana).click();
+    await check(list).toBeHidden();
+    await check(chat(ana)).toBeVisible();
+    await check(card).toBeVisible();
+    await check(composer).toHaveValue('Borrador sin enviar');
+    const [center, right] = await Promise.all([chat(ana).boundingBox(), card.boundingBox()]);
+    assert.ok(center.x + center.width <= right.x, 'card replaces the list on medium desktop');
+    await check.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(1200);
+    assert.deepEqual(posts, []);
+  });
+});

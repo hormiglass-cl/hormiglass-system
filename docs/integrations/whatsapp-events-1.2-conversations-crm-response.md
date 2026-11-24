@@ -43,5 +43,27 @@ Agreed:
 | 3 | 1.2c: `opportunity.quote_sent`, `opportunity.closed`, `opportunity.reopened` |
 | 4 | CRM production |
 
-Tell us when `message.send` is live on your `/crm-events` for dev; we build our side in
-parallel and test against the conversation of the test phone.
+### Local CRM preparation status (T2a)
+
+The local forward migration prepares one durable `message.send` intent through the checked
+`whatsapp_message_send_prepare(opportunity, client_message_id, text)` RPC. The caller supplies
+a stable UUID per message; every call checks the active session and current opportunity
+assignment/admin authorization. The sender is always the actor's own CRM seller UUID.
+Text is preserved exactly (1–4,096 PostgreSQL characters, including whitespace and Unicode).
+The intent stores a server-generated event ID/time, the CRM ownership-version snapshot
+(or zero if unknown), and the serialized JSON text for byte-identical UTF-8 replay. Reusing
+the UUID with another actor is forbidden; changing its opportunity or text is rejected.
+Concurrent identical calls prepare only one intent. The table has no browser access or
+direct client/service writes; only the checked RPC prepares it.
+
+This is local-only SQL, not a deployed or enabled send feature: no route, composer,
+transport, result RPC, ownership mutation or synthetic history entry. Preparation is not
+proof of delivery or an implicit take. The first reply is one `message.send`, not a separate
+`chat.take` followed by a send.
+
+The response descriptions above are the proposal, not implemented result handling. Before
+T2b connects transport, we still need bot agreement on successful/stale/future ownership
+version outcomes, implicit-take echo fields/order, exact conflict shape, same-ID idempotency
+and retention after ambiguous outcomes, and confirmation that the bot dev implementation
+is ready. We do not infer these rules from `chat.take` or invent a protocol revision.
+No real bot call or database deployment is part of T2a.

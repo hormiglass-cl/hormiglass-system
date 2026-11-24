@@ -272,6 +272,9 @@ export default function PipelineVentasPage() {
 
   // Internal Chat / Actividades Input State
   const [chatInput, setChatInput] = useState('');
+  // The internal-comment box belongs to the Actividad tab only; the WhatsApp tab has its own composer.
+  const [activityTab, setActivityTab] = useState<{ id: string; tab: string } | null>(null);
+  const whatsappTabOpen = !!selectedOp && activityTab?.id === selectedOp.id && activityTab.tab === 'whatsapp';
   const [stagedChatFiles, setStagedChatFiles] = useState<File[]>([]);
   const [isUploadingChatFiles, setIsUploadingChatFiles] = useState(false);
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false);
@@ -3998,7 +4001,7 @@ export default function PipelineVentasPage() {
               style={{ width: typeof window !== 'undefined' && window.innerWidth >= 1024 ? `${100 - modalLeftColRatio}%` : '100%' }}
               className="flex-1 border-t border-line lg:border-l lg:border-t-0 flex flex-col justify-between h-[45vh] lg:h-full overflow-hidden shrink-0"
             >
-              <OpportunityActivity key={selectedOp.id} onClose={handleCloseOportunidad} supabase={supabase} opportunityId={selectedOp.id}>
+              <OpportunityActivity key={selectedOp.id} sellerName={currentUser?.nombre} onTabChange={(tab) => setActivityTab({ id: selectedOp.id, tab })} onClose={handleCloseOportunidad} supabase={supabase} opportunityId={selectedOp.id} contactName={selectedOp.cliente?.nombre} opportunityCode={selectedOp.codigo}>
               <div className="flex-1 flex flex-col gap-3 overflow-hidden">
                 {/* Header de Actividad con tipografía estandarizada */}
                 <div className="flex items-center justify-between border-b border-line px-5 py-3">
@@ -4234,6 +4237,7 @@ export default function PipelineVentasPage() {
               </OpportunityActivity>
 
               {/* Input de Comentarios en el Fondo del Panel Lateral */}
+              {!whatsappTabOpen && (
               <div className="border-t border-line px-5 py-3 relative text-sm" ref={mentionRef}>
                 {mentionMenuOpen && filteredMentionUsers.length > 0 && (
                   <div className="absolute bottom-full mb-3 left-0 right-0 bg-surface border border-line rounded-lg shadow-lg z-50 overflow-hidden">
@@ -4513,6 +4517,7 @@ export default function PipelineVentasPage() {
                   </div>
                 </div>
               </div>
+              )}
             </div>
           </div>
         </div>

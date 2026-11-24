@@ -2,9 +2,11 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { createClient } from '../../lib/supabase/client';
-import { shouldStickToBottom, toChatMessages, type WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
+import { awaitsConfirmation, mergePending, shouldStickToBottom, toChatMessages, type WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
 import { watchChatState } from '../../lib/whatsapp/chat-refresh';
+import { watchChatSignals } from '../../lib/whatsapp/chat-signal';
 import { ChatThread } from './ChatPrimitives';
+import styles from './Scrollbars.module.css';
 
 /** The opportunity's WhatsApp conversation, in sent order, with who wrote each message. */
 export function WhatsAppHistory({ messages }: { messages: WhatsAppHistoryRecord[] }) {
@@ -21,18 +23,36 @@ export function WhatsAppHistory({ messages }: { messages: WhatsAppHistoryRecord[
     }
     shown.current = messages.length;
   }, [messages.length]);
-  return <section aria-label="Historial de WhatsApp" className="rounded-control border border-line bg-surface text-sm text-ink">
-    <h3 className="border-b border-line-subtle px-3 py-2.5 font-semibold">Historial de WhatsApp</h3>
-    {messages.length === 0
-      ? <p className="px-3 py-4 text-xs text-ink-muted">Aún no hay mensajes de WhatsApp en esta oportunidad.</p>
-      : <div ref={scroller} onScroll={(e) => { const el = e.currentTarget; readerDistance.current = el.scrollHeight - el.scrollTop - el.clientHeight; }} className="max-h-[60dvh] overflow-y-auto bg-app"><ChatThread label="Historial de WhatsApp" messages={toChatMessages(messages)} /></div>}
+  // The ownership strip can arrive after history or grow with feedback. Keep a
+  // reader already at the end anchored when that changes the thread's height.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (readerDistance.current <= 32) {
+        el.scrollTop = el.scrollHeight;
+        readerDistance.current = 0;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return <section aria-label="Historial de WhatsApp" className="flex min-h-0 flex-1 flex-col text-sm text-ink">
+    <h3 className="sr-only">Historial de WhatsApp</h3>
+    <div ref={scroller} tabIndex={0} role="region" aria-label="Mensajes de WhatsApp" onScroll={(e) => { const el = e.currentTarget; readerDistance.current = el.scrollHeight - el.scrollTop - el.clientHeight; }} className={`${styles.thread} min-h-32 flex-1 overflow-y-auto bg-app`}>
+      {messages.length === 0
+        ? <p className="px-4 py-4 text-xs text-ink-muted">Aún no hay mensajes de WhatsApp en esta oportunidad.</p>
+        : <ChatThread label="Historial de WhatsApp" messages={toChatMessages(messages)} />}
+    </div>
   </section>;
 }
 
 /** Key by opportunity ID. Renders nothing when the opportunity has no WhatsApp lead link. */
-export function WhatsAppHistorySection({ supabase, opportunityId }: {
+export function WhatsAppHistorySection({ supabase, opportunityId, pending = [] }: {
   supabase: ReturnType<typeof createClient>;
   opportunityId: string;
+  /** Messages the bot accepted that its `message.new` has not stored yet; shown right away. */
+  pending?: WhatsAppHistoryRecord[];
 }) {
   const [messages, setMessages] = useState<WhatsAppHistoryRecord[] | null | undefined>(undefined);
   const [loadError, setLoadError] = useState('');
@@ -40,6 +60,21 @@ export function WhatsAppHistorySection({ supabase, opportunityId }: {
 
   // New messages arrive from the bot while the opportunity is open: keep re-reading.
   useEffect(() => watchChatState(() => setReloadKey((key) => key + 1)), []);
+  // The database signals each stored message of this chat: re-read at once instead of waiting for the next poll.
+  useEffect(() => watchChatSignals(supabase, opportunityId, () => setReloadKey((key) => key + 1)), [supabase, opportunityId]);
+
+  // A message just sent is confirmed by the bot's echo, which can take a while: re-read often
+  // until it shows up (or the confirmation window ends).
+  const latest = useRef({ messages, pending });
+  useEffect(() => { latest.current = { messages, pending }; });
+  useEffect(() => {
+    if (pending.length === 0) return;
+    const timer = setInterval(() => {
+      const { messages: stored, pending: waiting } = latest.current;
+      if (stored !== undefined && awaitsConfirmation(stored ?? [], waiting, Date.now())) setReloadKey((key) => key + 1);
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [pending.length]);
 
   useEffect(() => {
     let active = true;
@@ -59,9 +94,9 @@ export function WhatsAppHistorySection({ supabase, opportunityId }: {
   }, [supabase, opportunityId, reloadKey]);
 
   if (messages === undefined) return null;
-  if (messages === null) return loadError ? <p role="alert" className="text-xs text-danger">{loadError}</p> : null;
+  if (messages === null && pending.length === 0) return loadError ? <p role="alert" className="text-xs text-danger">{loadError}</p> : null;
   return <>
     {loadError && <p role="alert" className="text-xs text-danger">{loadError}</p>}
-    <WhatsAppHistory messages={messages} />
+    <WhatsAppHistory messages={mergePending(messages ?? [], pending)} />
   </>;
 }

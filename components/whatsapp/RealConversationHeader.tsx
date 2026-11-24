@@ -1,0 +1,32 @@
+import type { Ref } from 'react';
+import { IdCard } from 'lucide-react';
+import type { ConversationSummary } from '../../lib/whatsapp/conversations';
+import { CodeStamp } from '../ui/crm';
+import { ContactAvatar } from './ChatPrimitives';
+
+export function RealConversationHeader({ conversation, detailsId, detailsOpen, onToggleDetails, headingRef, toggleRef }: {
+  conversation: ConversationSummary;
+  detailsId: string;
+  detailsOpen: boolean;
+  onToggleDetails: () => void;
+  headingRef: Ref<HTMLHeadingElement>;
+  toggleRef: Ref<HTMLButtonElement>;
+}) {
+  const { contact_name: name, phone, code } = conversation;
+  return <header className="flex min-h-[60px] shrink-0 items-center gap-3 border-b border-accent-line bg-accent-soft px-3 py-2 text-ink">
+    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <ContactAvatar name={name} />
+      <div className="min-w-0 flex-1">
+        <h2 ref={headingRef} tabIndex={-1} className="truncate text-[15px] font-semibold leading-snug focus-visible:outline-2 focus-visible:outline-accent" title={name}>{name}</h2>
+        <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium">
+          {phone && <p className="t-num truncate" title={phone}>{phone}</p>}
+          <p className="truncate" title={code}><span className="sr-only">Oportunidad: </span><CodeStamp>{code}</CodeStamp></p>
+        </div>
+      </div>
+    </div>
+    <button ref={toggleRef} type="button" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={onToggleDetails}
+      className="inline-flex min-h-10 min-w-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-accent-line bg-surface px-2.5 text-[13px] font-semibold transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-expanded:border-accent aria-expanded:bg-accent-line">
+      <IdCard size={16} aria-hidden /><span className="sr-only @min-[560px]:not-sr-only">Ficha del cliente</span>
+    </button>
+  </header>;
+}

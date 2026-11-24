@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import { expect } from '@playwright/test';
 
@@ -14,9 +15,8 @@ const root = path.resolve(import.meta.dirname, '..');
 
 // Only the isolated render harness is served: never start Next, auth or the CRM.
 test('isolated real WhatsApp frontend interactions (S1–S6)', { timeout: 25000 }, async t => {
-  await mkdir(path.join(root, 'node_modules/.cache'), { recursive: true });
-  const scratch = await mkdtemp(path.join(root, 'node_modules/.cache/whatsapp-harness-'));
-  const review = path.join(root, 'node_modules/.cache/whatsapp-review');
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'whatsapp-harness-')));
+  const review = path.join(scratch, 'review');
   await mkdir(review, { recursive: true });
   let server, browser, page, completed = false;
   const errors = [], external = [], requestErrors = [];
@@ -70,13 +70,14 @@ module.exports = function(source) { return ts.transpileModule(source, { compiler
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConversationProvider } from ${JSON.stringify(path.join(root, 'lib/whatsapp/store.tsx'))};
-import ConversacionesPage from ${JSON.stringify(path.join(root, 'app/conversaciones/page.tsx'))};
+import { DemoInbox as ConversacionesPage } from ${JSON.stringify(path.join(root, 'components/whatsapp/DemoInbox.tsx'))};
 import { ChatWorkspace } from ${JSON.stringify(path.join(root, 'components/whatsapp/ChatWorkspace.tsx'))};
 import { OpportunityActivity } from ${JSON.stringify(path.join(root, 'components/whatsapp/OpportunityActivity.tsx'))};
 import { Navbar } from ${JSON.stringify(path.join(root, 'components/Navbar.tsx'))};
+import { RealOpportunityHarness } from ${JSON.stringify(path.join(root, 'tests/fixtures/whatsapp-browser-entry.tsx'))};
 import NotificacionesPage from ${JSON.stringify(path.join(root, 'app/notificaciones/page.tsx'))};
 function Harness() {
-  const [id, setId] = useState(1), [actions, setActions] = useState(0), [closed, setClosed] = useState(false);
+  const [id, setId] = useState(1), [actions, setActions] = useState(0), [closed, setClosed] = useState(false), [reportedTab, setReportedTab] = useState('none');
   const [route, setRoute] = useState('/conversaciones');
   React.useEffect(() => { const go = event => setRoute(event.detail); window.addEventListener('navigate', go); return () => window.removeEventListener('navigate', go); }, []);
   return <ConversationProvider><div style={{position:'absolute', top:0, width:'100%'}}><Navbar /></div>
@@ -84,10 +85,11 @@ function Harness() {
     <section id="opportunity"><button onClick={() => setId(id + 1)}>Switch opportunity</button>
       <output aria-label="Opportunity identifier">{id}</output>
       <output aria-label="Close callbacks">{closed ? 'closed' : 'open'}</output>
-      <OpportunityActivity key={id} onClose={() => setClosed(true)}>
+      <output aria-label="Reported tab">{reportedTab}</output>
+      <OpportunityActivity key={id} onTabChange={setReportedTab} onClose={() => setClosed(true)}>
         <button onClick={() => setActions(actions + 1)}>Existing activity action: {actions}</button>
       </OpportunityActivity>
-    </section><div id="narrow-workspace" style={{ display: 'flex', width: 320, height: 420 }}><ChatWorkspace conversationId="demo-2" /></div></ConversationProvider>;
+    </section><RealOpportunityHarness /><div id="narrow-workspace" style={{ display: 'flex', width: 320, height: 420 }}><ChatWorkspace conversationId="demo-2" /></div></ConversationProvider>;
 }
 createRoot(document.getElementById('root')!).render(<Harness />);`);
   let webpack;
@@ -107,7 +109,7 @@ createRoot(document.getElementById('root')!).render(<Harness />);`);
     } },
     module: { rules: [
       { test: /\.module\.css$/, use: [path.join(scratch, 'style.cjs'), path.join(scratch, 'css.cjs')] },
-      { test: /\.tsx?$/, include: [scratch, path.join(root, 'app'), path.join(root, 'components'), path.join(root, 'lib')], use: path.join(scratch, 'loader.cjs') }] },
+      { test: /\.tsx?$/, include: [scratch, path.join(root, 'tests/fixtures'), path.join(root, 'app'), path.join(root, 'components'), path.join(root, 'lib')], use: path.join(scratch, 'loader.cjs') }] },
     // Installed React's browser entry also checks process.env beyond NODE_ENV.
     // Supply only a fixed synthetic environment, never the host environment.
     plugins: [new webpack.DefinePlugin({ 'process.env': JSON.stringify({ NODE_ENV: 'development' }) })],
@@ -370,7 +372,10 @@ createRoot(document.getElementById('root')!).render(<Harness />);`);
   await expect(opportunity.getByRole('tab', { name: 'Actividad', exact: true })).toHaveAttribute('aria-selected', 'true');
   await opportunity.getByRole('button', { name: 'Existing activity action: 0', exact: true }).click();
   await expect(opportunity.getByRole('tab', { name: 'WhatsApp 0', exact: true })).toContainText('0');
+  // The host hides its internal-comment box outside Actividad: it must hear about both tabs.
+  await expect(opportunity.getByLabel('Reported tab')).toHaveText('activity');
   await opportunity.getByRole('tab', { name: 'WhatsApp 0', exact: true }).click();
+  await expect(opportunity.getByLabel('Reported tab')).toHaveText('whatsapp');
   await expect(opportunity.getByText('No hay un chat de WhatsApp vinculado', { exact: true })).toBeVisible();
   await expect(opportunity.getByRole('region', { name: /Chat demo/ })).toHaveCount(0);
   await opportunity.getByRole('button', { name: 'Ver conversación demo sin vincular', exact: true }).click();
@@ -386,11 +391,49 @@ createRoot(document.getElementById('root')!).render(<Harness />);`);
   await opportunity.getByRole('button', { name: 'Switch opportunity', exact: true }).click();
   await expect(opportunity.getByLabel('Opportunity identifier')).toHaveText('2');
   await expect(opportunity.getByRole('tab', { name: 'Actividad', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(opportunity.getByLabel('Reported tab')).toHaveText('activity');
   await opportunity.getByRole('button', { name: 'Existing activity action: 1', exact: true }).click();
   await expect(opportunity.getByRole('button', { name: 'Existing activity action: 2', exact: true })).toBeVisible();
   await expect(opportunity.getByRole('tab', { name: 'WhatsApp 0', exact: true })).toContainText('0');
   await opportunity.getByRole('tab', { name: 'WhatsApp 0', exact: true }).click();
   await expect(opportunity.getByText('No hay un chat de WhatsApp vinculado', { exact: true })).toBeVisible();
+  // Real opportunity: history is independent of an initial/transient ownership failure.
+  const real = page.locator('#real-opportunity');
+  await real.getByRole('tab', { name: 'WhatsApp 0', exact: true }).click();
+  await expect(real.getByRole('alert')).toHaveText('No se pudo cargar el estado del chat.');
+  await expect(real.getByRole('list', { name: 'Historial de WhatsApp' })).toBeVisible();
+  await expect(real.getByRole('button', { name: 'Ver conversación demo sin vincular' })).toHaveCount(0);
+  await real.getByRole('button', { name: 'Toggle ownership error' }).click();
+  await expect(real.getByRole('button', { name: 'Tomar chat', exact: true })).toBeVisible();
+  await expect(real.getByRole('alert')).toHaveCount(0);
+  for (const width of [640, 320]) {
+    if (width === 320) await real.getByRole('button', { name: 'Resize real chat' }).click();
+    const panel = real.getByRole('region', { name: 'Chat de WhatsApp · Cliente Real de Prueba', exact: true });
+    await expect(panel.getByRole('heading', { name: 'Cliente Real de Prueba' })).toBeVisible();
+    await expect(panel.locator('header')).toContainText('OP-4242');
+    assert.deepEqual(await panel.getByRole('heading').evaluateAll(nodes => nodes.filter(n => !n.classList.contains('sr-only')).map(n => n.textContent)), ['Cliente Real de Prueba']);
+    // ResizeObserver settles on the next frame after the responsive strip reflows.
+    await expect.poll(() => panel.getByRole('region', { name: 'Mensajes de WhatsApp', exact: true }).evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
+    const geometry = await panel.evaluate(node => {
+      const scroll = node.querySelector('[aria-label="Mensajes de WhatsApp"]');
+      return { width: node.clientWidth, scrollWidth: node.scrollWidth, threadHeight: scroll.clientHeight, range: scroll.scrollHeight - scroll.clientHeight, bottom: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight, wallpaper: getComputedStyle(scroll).backgroundImage };
+    });
+    assert.ok(geometry.scrollWidth <= geometry.width && geometry.threadHeight >= 128 && geometry.range > 0 && geometry.bottom < 2 && geometry.wallpaper.includes('radial-gradient'), JSON.stringify(geometry));
+    await panel.screenshot({ path: path.join(review, `real-chat-${width}.png`) });
+    console.log(JSON.stringify({ realOpportunity: { width, ...geometry } }));
+  }
+  const realScroll = real.getByRole('region', { name: 'Mensajes de WhatsApp', exact: true });
+  await realScroll.evaluate(node => { node.scrollTop = 100; node.dispatchEvent(new Event('scroll', { bubbles: true })); });
+  await real.getByRole('button', { name: 'Toggle ownership error' }).click();
+  await expect(real.getByRole('alert')).toBeVisible();
+  assert.equal(await realScroll.evaluate(node => node.scrollTop), 100, 'Feedback resizing must not move a reader away from older messages');
+  await realScroll.focus();
+  await page.keyboard.press('Home');
+  await expect(realScroll).toBeFocused();
+  await expect(real.getByRole('list', { name: 'Historial de WhatsApp' })).toBeVisible();
+  await real.getByRole('button', { name: 'Unlink fixture' }).click();
+  await expect(real.getByRole('button', { name: 'Ver conversación demo sin vincular' })).toBeVisible();
+  await expect(real.locator('header')).toHaveCount(0);
   const sharedFailures = [];
   for (const width of [320, 400]) {
     const narrow = page.locator('#narrow-workspace');

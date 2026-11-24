@@ -22,7 +22,7 @@ registerHooks({
   },
   load(url, context, next) {
     // SSR tests do not measure styles; the browser harness compiles the real module.
-    if (url.endsWith('.module.css')) return {format:'module', shortCircuit:true, source:'export default {scope:"ssr-scroll-scope"};'};
+    if (url.endsWith('.module.css')) return {format:'module', shortCircuit:true, source:'export default {scope:"ssr-scroll-scope",thread:"ssr-thread"};'};
     if (/\.tsx?$/.test(url) && !url.includes('/node_modules/')) {
       return { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
     }
@@ -284,6 +284,26 @@ test('S1 WhatsApp history shows the conversation or an empty state', async () =>
   assert.ok(text(empty).includes('Aún no hay mensajes de WhatsApp en esta oportunidad.'));
 });
 
+test('real opportunity chat integrates identity, ownership and history without demo controls or duplicate visible headings', async () => {
+  const { OpportunityChatPanel } = await import('../components/whatsapp/OpportunityChatPanel.tsx');
+  const { ChatOwnershipControl } = await import('../components/whatsapp/ChatOwnershipControl.tsx');
+  const { WhatsAppHistory } = await import('../components/whatsapp/WhatsAppHistory.tsx');
+  const state = { owner: 'bot', can_take: true, can_release: false, last_command: null };
+  const html = renderToStaticMarkup(React.createElement(OpportunityChatPanel, { contactName: 'Paula Real', opportunityCode: 'OP-42' },
+    React.createElement(ChatOwnershipControl, { state, onAction: () => {} }), React.createElement(WhatsAppHistory, { messages: [] })));
+  assert.match(html, /<header[^>]*bg-accent-soft/);
+  assert.ok(html.includes('Paula Real') && html.includes('OP-42'));
+  assert.match(html, /aria-label="Atención del chat"[^>]*bg-info-soft/);
+  assert.match(attrsOf(html, /<button[^>]*>Tomar chat<\/button>/), /rounded-full/);
+  assert.match(html, /<h3 class="sr-only">Atención del chat<\/h3>/);
+  assert.match(html, /<h3 class="sr-only">Historial de WhatsApp<\/h3>/);
+  assert.ok(html.includes('ssr-thread') && html.includes('Aún no hay mensajes'));
+  for (const absent of ['Opciones', 'Enviar', '60 minutos', '+56', 'DEMO-']) assert.ok(!html.includes(absent), absent);
+  const unknown = render(OpportunityChatPanel, {});
+  assert.ok(text(unknown).includes('WhatsApp'));
+  assert.ok(!unknown.includes('undefined') && !unknown.includes('DEMO-'));
+});
+
 test('S1 history opens at the newest message and follows new ones only when the reader is at the end', async () => {
   const { shouldStickToBottom } = await import('../lib/whatsapp/history.ts');
   assert.equal(shouldStickToBottom({ previousCount: 0, count: 20, distanceFromBottom: 900 }), true, 'first load opens at the newest message');
@@ -326,4 +346,23 @@ test('chat signals subscribe to the private opportunity topic, re-read on each b
   assert.deepEqual(early, []);
   // Realtime failures never break the view.
   assert.doesNotThrow(() => watchChatSignals({ channel: () => { throw new Error('down'); }, removeChannel: () => {} }, 'opp-3', () => {})());
+});
+
+test('S5 conversations list searches, filters by who attends and describes the last message', async () => {
+  const { filterConversations, attendedBy, previewPrefix } = await import('../lib/whatsapp/conversations.ts');
+  const row = (opportunity_id, contact_name, owner, extra = {}) => ({ opportunity_id, code: `OP-${opportunity_id}`, title: 'Cierro', contact_name, phone: '+56911112222', assigned_name: null, lost: false, owner, holder_name: owner === 'human' ? 'Jesus' : null, last_message: { text: 'Hola', sender: 'customer', direction: 'inbound', sent_at: '2026-11-18T19:00:00Z' }, ...extra });
+  const rows = [row('a', 'Ana Pérez', 'bot'), row('b', 'Beto Soto', 'human'), row('c', 'Carla Díaz', 'bot', { phone: '+56933334444' })];
+  assert.deepEqual(filterConversations(rows, '', 'all').map(r => r.opportunity_id), ['a', 'b', 'c'], 'order is kept: the database sorts by last activity');
+  assert.deepEqual(filterConversations(rows, '', 'seller').map(r => r.opportunity_id), ['b']);
+  assert.deepEqual(filterConversations(rows, '', 'assistant').map(r => r.opportunity_id), ['a', 'c']);
+  assert.deepEqual(filterConversations(rows, 'pérez', 'all').map(r => r.opportunity_id), ['a'], 'search ignores case');
+  assert.deepEqual(filterConversations(rows, '3333', 'all').map(r => r.opportunity_id), ['c'], 'search by phone');
+  assert.deepEqual(filterConversations(rows, 'op-b', 'seller').map(r => r.opportunity_id), ['b'], 'search by code, combined with the filter');
+  assert.equal(attendedBy(rows[0]), 'Asistente');
+  assert.equal(attendedBy(rows[1]), 'Atiende Jesus');
+  assert.equal(attendedBy({ ...rows[1], holder_name: null }), 'Atiende un vendedor');
+  assert.equal(previewPrefix({ ...rows[0], last_message: { ...rows[0].last_message, sender: 'bot' } }), 'Asistente: ');
+  assert.equal(previewPrefix({ ...rows[0], last_message: { ...rows[0].last_message, sender: 'seller' } }), 'Vendedor: ');
+  assert.equal(previewPrefix(rows[0]), '', 'customer messages need no prefix');
+  assert.equal(previewPrefix({ ...rows[0], last_message: null }), '');
 });
