@@ -66,6 +66,7 @@ INSERT INTO usuarios(id,nombre,email,rol,activo,auth_id) VALUES
 SELECT pg_temp.receive(pg_temp.h12('hc-1','hc-chat','{"handoff_id":"hc-h1","crm_seller_id":"80000000-0000-4000-8000-000000000001","phone":"+56930000001","name":"Hilda"}'));
 SELECT pg_temp.receive(pg_temp.h12('hc-1b','hc-chat','{"handoff_id":"hc-h1b","crm_seller_id":"80000000-0000-4000-8000-000000000001","phone":"+56930000001","name":"Hilda"}'));
 SELECT pg_temp.receive(pg_temp.h12('hc-2','hc-two','{"handoff_id":"hc-h2","crm_seller_id":"80000000-0000-4000-8000-000000000001","phone":"+56930000002"}'));
+SELECT pg_temp.receive(pg_temp.h12('hc-5','hc-race','{"handoff_id":"hc-h5","crm_seller_id":"80000000-0000-4000-8000-000000000001","phone":"+56930000006"}'));
 SELECT pg_temp.receive(pg_temp.h12('hc-3','hc-auto','{"handoff_id":"hc-h3","crm_seller_id":"80000000-0000-4000-8000-000000000001","phone":"+56930000003"}'));
 SELECT pg_temp.receive(pg_temp.lead('hc-lead','hc-linked','+56930000004')) AS lead \gset
 SELECT :'lead'::jsonb->>'crm_opportunity_id' AS linked_op \gset
@@ -149,7 +150,13 @@ SELECT pg_temp.ok(pg_temp.call(:'routed',$q$SELECT public.whatsapp_conversation_
 SELECT pg_temp.ok(pg_temp.result(:'take2'::jsonb->>'event_id',409,'{"error":"ownership_conflict"}')->>'status'='rejected','take rejected');
 SELECT pg_temp.ok((SELECT count(*)=1 FROM whatsapp_crm_outbox WHERE handoff_id='hc-h2'),'a rejected take queues no acknowledgement');
 SELECT pg_temp.ok(pg_temp.result(:'ack2'::jsonb->>'event_id',409,'{"error":"invalid_transition"}') @> '{"status":"rejected","error_code":"invalid_transition"}' AND pg_temp.state('hc-h2')='notified','409 stops, state unchanged');
-SELECT pg_temp.refuse(:'routed',$q$SELECT public.whatsapp_conversation_handoff_command('hc-two','handoff.acknowledged')$q$,'already_acknowledged');
+-- R3-001: a rejected acknowledgement is not a dead end; «Atender» sends a new event.
+SELECT pg_temp.call(:'routed',$q$SELECT public.whatsapp_conversation_handoff_command('hc-two','handoff.acknowledged')$q$) AS ack2b \gset
+SELECT pg_temp.ok(:'ack2b'::jsonb->>'reused'='false' AND :'ack2b'::jsonb->>'event_id'<>:'ack2'::jsonb->>'event_id'
+  AND pg_temp.event_ok(:'ack2b'::jsonb,'handoff.acknowledged','hc-h2','80000000-0000-4000-8000-000000000001'),'new acknowledgement after a rejected one: '||:'ack2b');
+SELECT pg_temp.ok(pg_temp.result(:'ack2b'::jsonb->>'event_id',503,'{}')->>'status'='retryable','pending again');
+SELECT pg_temp.ok(pg_temp.call(:'admin',$q$SELECT public.whatsapp_conversation_handoff_command('hc-two','handoff.acknowledged')$q$)=jsonb_set(:'ack2b'::jsonb,'{reused}','true'),'a pending acknowledgement is still reused with its bytes');
+SELECT pg_temp.ok(pg_temp.result(:'ack2b'::jsonb->>'event_id',422,'{"error":"unknown_handoff"}')->>'error_code'='unknown_handoff' AND pg_temp.state('hc-h2')='notified','422 stops, state unchanged');
 SELECT pg_temp.call(:'routed',$q$SELECT public.whatsapp_conversation_handoff_command('hc-two','handoff.resolved')$q$) AS res3 \gset
 SELECT pg_temp.ok(pg_temp.result(:'res3'::jsonb->>'event_id',200,'{"result":"applied"}')->>'status'='applied' AND pg_temp.state('hc-h2')='resolved','resolve from notified');
 
@@ -164,10 +171,31 @@ SELECT pg_temp.ok((SELECT count(*)=1 AND bool_and(type='handoff.acknowledged' AN
 SELECT pg_temp.ok(pg_temp.state('hc-h3')='notified','queued is not applied');
 SELECT pg_temp.call(:'routed',$q$SELECT public.whatsapp_conversation_handoff_command('hc-auto','handoff.acknowledged')$q$) AS ack3 \gset
 SELECT pg_temp.ok(:'ack3'::jsonb->>'reused'='true' AND pg_temp.event_ok(:'ack3'::jsonb,'handoff.acknowledged','hc-h3','80000000-0000-4000-8000-000000000001'),'the queued acknowledgement is what is sent: '||:'ack3');
+-- The after-response send can leave it retryable (503); the next «Atender» resends the same bytes.
+SELECT pg_temp.ok(pg_temp.result(:'ack3'::jsonb->>'event_id',503,'{"error":"unavailable"}')->>'status'='retryable' AND pg_temp.state('hc-h3')='notified','queued acknowledgement left retryable');
+SELECT pg_temp.ok(pg_temp.call(:'routed',$q$SELECT public.whatsapp_conversation_handoff_command('hc-auto','handoff.acknowledged')$q$)=:'ack3'::jsonb,'next «Atender» picks it up');
+-- R3-004: at most one live acknowledgement per handoff, enforced by the database.
+DO $$ BEGIN
+  INSERT INTO whatsapp_crm_outbox(event_id,type,opportunity_id,conversation_id,handoff_id,actor_id,crm_seller_id,base_version,body,status)
+    VALUES('crm-'||gen_random_uuid(),'handoff.acknowledged',NULL,'hc-auto','hc-h3','80000000-0000-4000-8000-000000000003','80000000-0000-4000-8000-000000000003',0,'{}','retryable');
+  RAISE EXCEPTION 'second live acknowledgement accepted';
+EXCEPTION WHEN unique_violation THEN NULL; END $$;
 SELECT pg_temp.ok(pg_temp.result(:'ack3'::jsonb->>'event_id',200,'{"result":"applied"}')->>'status'='applied' AND pg_temp.state('hc-h3')='acknowledged','auto acknowledge applied');
 SELECT pg_temp.call(:'admin',$q$SELECT public.whatsapp_conversation_chat_command('hc-auto','chat.take')$q$) AS take4 \gset
 SELECT pg_temp.ok(pg_temp.result(:'take4'::jsonb->>'event_id',200,'{"result":"applied","ownership_version":2}')->>'status'='applied'
   AND (SELECT count(*)=1 FROM whatsapp_crm_outbox WHERE handoff_id='hc-h3'),'a later applied take queues nothing');
+
+-- hc-race: «Atender» in flight while a take is recorded applied: the automatic one inserts nothing.
+SELECT pg_temp.call(:'routed',$q$SELECT public.whatsapp_conversation_handoff_command('hc-race','handoff.acknowledged')$q$) AS ack5 \gset
+SELECT pg_temp.call(:'routed',$q$SELECT public.whatsapp_conversation_chat_command('hc-race','chat.take')$q$) AS take5r \gset
+SELECT pg_temp.ok(pg_temp.result(:'take5r'::jsonb->>'event_id',200,'{"result":"applied","ownership_version":1}')->>'status'='applied','race take applied');
+SELECT pg_temp.ok((SELECT count(*)=1 AND bool_and(event_id=:'ack5'::jsonb->>'event_id' AND status='sending') FROM whatsapp_crm_outbox WHERE handoff_id='hc-h5'),'one live acknowledgement: the pressed one');
+SET ROLE service_role;
+SELECT public.whatsapp_handoff_auto_acknowledge('hc-race',NULL,'80000000-0000-4000-8000-000000000003');
+RESET ROLE;
+SELECT pg_temp.ok((SELECT count(*)=1 FROM whatsapp_crm_outbox WHERE handoff_id='hc-h5'),'the automatic acknowledge yields to the live one (ON CONFLICT DO NOTHING)');
+SELECT pg_temp.ok((SELECT count(*)=1 FROM pg_indexes WHERE indexname='whatsapp_crm_outbox_one_live_handoff_event'
+  AND indexdef LIKE '%UNIQUE%(handoff_id, type)%'),'partial unique index');
 
 -- hc-linked: the opportunity path, assigned seller acknowledges, admin resolves.
 SELECT pg_temp.call(:'routed',format('SELECT public.whatsapp_handoff_command(%L,%L)',:'linked_op','handoff.acknowledged')) AS ack4 \gset

@@ -11,6 +11,10 @@ ALTER TABLE public.whatsapp_crm_outbox
   ADD COLUMN handoff_id text REFERENCES public.whatsapp_handoffs(external_handoff_id),
   ADD CONSTRAINT whatsapp_crm_outbox_handoff_check CHECK ((type IN ('handoff.acknowledged','handoff.resolved')) = (handoff_id IS NOT NULL));
 CREATE INDEX whatsapp_crm_outbox_handoff_idx ON public.whatsapp_crm_outbox(handoff_id,created_at DESC) WHERE handoff_id IS NOT NULL;
+-- At most one live event of each type per handoff (pending, applied or ignored); a superseded or
+-- rejected one does not count. «Atender» and the acknowledgement queued by a take cannot both exist.
+CREATE UNIQUE INDEX whatsapp_crm_outbox_one_live_handoff_event ON public.whatsapp_crm_outbox(handoff_id,type)
+  WHERE handoff_id IS NOT NULL AND status NOT IN ('abandoned','rejected');
 
 -- The open 1.2 contingency handoff of a conversation, linked or not (at most one, see
 -- whatsapp_handoffs_one_open_12). whatsapp_conversation_handoff is this, without a lead link.
@@ -27,8 +31,9 @@ LANGUAGE sql STABLE SET search_path=public,pg_temp AS $$
   FROM public.whatsapp_open_handoff(p_conversation_id) h WHERE h.external_handoff_id IS NOT NULL
 $$;
 
--- Writes one handoff event to the outbox. Built as text so key order and bytes are fixed; the
--- handoff ID is the only free-text value and to_json escapes it.
+-- Writes one handoff event to the outbox; returns null when a live event of that type already exists.
+-- Built as text so key order and bytes are fixed; the handoff ID is the only free-text value and
+-- to_json escapes it.
 CREATE FUNCTION public.whatsapp_handoff_enqueue(h public.whatsapp_handoffs, p_opportunity_id uuid, p_type text, p_actor uuid, p_status text)
 RETURNS jsonb LANGUAGE plpgsql SET search_path=public,pg_temp AS $$
 DECLARE eid text := 'crm-'||gen_random_uuid()::text; payload text; base integer;
@@ -37,16 +42,19 @@ BEGIN
   payload := format('{"schema_version":1,"protocol_revision":"1.2","event_id":"%s","type":"%s","occurred_at":"%s","data":{"handoff_id":%s,"crm_seller_id":"%s"}}',
     eid,p_type,to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),to_json(h.external_handoff_id)::text,p_actor);
   INSERT INTO public.whatsapp_crm_outbox(event_id,type,opportunity_id,conversation_id,handoff_id,actor_id,crm_seller_id,base_version,body,status)
-    VALUES(eid,p_type,p_opportunity_id,h.conversation_id,h.external_handoff_id,p_actor,p_actor,coalesce(base,0),payload,p_status);
+    VALUES(eid,p_type,p_opportunity_id,h.conversation_id,h.external_handoff_id,p_actor,p_actor,coalesce(base,0),payload,p_status)
+    ON CONFLICT (handoff_id,type) WHERE handoff_id IS NOT NULL AND status NOT IN ('abandoned','rejected') DO NOTHING;
+  IF NOT FOUND THEN RETURN NULL; END IF;
   RETURN jsonb_build_object('event_id',eid,'body',payload,'reused',false);
 END $$;
 
 -- Same retry rules as whatsapp_chat_command, per handoff: a send in flight blocks for 60 seconds,
 -- a retry (or the acknowledgement queued by an applied take) resends the same event_id and bytes,
--- anything else supersedes older unsent handoff events. An acknowledgement is sent once per handoff.
+-- anything else supersedes older unsent handoff events. An acknowledgement is sent once per handoff
+-- unless the bot rejected it.
 CREATE FUNCTION public.whatsapp_handoff_prepare(h public.whatsapp_handoffs, p_opportunity_id uuid, p_type text, p_actor uuid)
 RETURNS jsonb LANGUAGE plpgsql SET search_path=public,pg_temp AS $$
-DECLARE c public.whatsapp_crm_outbox%ROWTYPE;
+DECLARE c public.whatsapp_crm_outbox%ROWTYPE; prepared jsonb;
 BEGIN
   IF p_type='handoff.acknowledged' AND h.state<>'notified' THEN RAISE EXCEPTION 'already_acknowledged'; END IF;
   IF EXISTS (SELECT 1 FROM public.whatsapp_crm_outbox WHERE handoff_id=h.external_handoff_id
@@ -59,13 +67,16 @@ BEGIN
     UPDATE public.whatsapp_crm_outbox SET status='sending',actor_id=p_actor,updated_at=clock_timestamp() WHERE event_id=c.event_id;
     RETURN jsonb_build_object('event_id',c.event_id,'body',c.body,'reused',true);
   END IF;
+  -- Only an acknowledgement the bot took (applied/duplicate) blocks; a rejected one (409/422) does not.
   IF p_type='handoff.acknowledged' AND EXISTS (SELECT 1 FROM public.whatsapp_crm_outbox
-      WHERE handoff_id=h.external_handoff_id AND type='handoff.acknowledged' AND status<>'abandoned') THEN
+      WHERE handoff_id=h.external_handoff_id AND type='handoff.acknowledged' AND status NOT IN ('abandoned','rejected')) THEN
     RAISE EXCEPTION 'already_acknowledged';
   END IF;
   UPDATE public.whatsapp_crm_outbox SET status='abandoned',updated_at=clock_timestamp()
     WHERE handoff_id=h.external_handoff_id AND status IN ('retryable','sending');
-  RETURN public.whatsapp_handoff_enqueue(h,p_opportunity_id,p_type,p_actor,'sending');
+  prepared := public.whatsapp_handoff_enqueue(h,p_opportunity_id,p_type,p_actor,'sending');
+  IF prepared IS NULL THEN RAISE EXCEPTION 'command_in_progress'; END IF;
+  RETURN prepared;
 END $$;
 
 -- Applies the bot's 200 for a handoff event: notified -> acknowledged, open -> resolved (with
@@ -82,17 +93,15 @@ BEGIN
   END IF;
 END $$;
 
--- After an applied chat.take: queue (not send) the handoff's acknowledgement as the taker, once,
--- while it is still notified. The route then sends it through whatsapp_*handoff_command.
+-- After an applied chat.take: queue (not send) the handoff's acknowledgement as the taker while it
+-- is still notified. A live acknowledgement («Atender» in flight, already queued or applied) wins
+-- through the unique index. The route sends it after its response through whatsapp_*handoff_command.
 CREATE FUNCTION public.whatsapp_handoff_auto_acknowledge(p_conversation_id text, p_opportunity_id uuid, p_seller uuid) RETURNS void
 LANGUAGE plpgsql SET search_path=public,pg_temp AS $$
 DECLARE h public.whatsapp_handoffs;
 BEGIN
   h := public.whatsapp_open_handoff(p_conversation_id);
-  IF h.state IS DISTINCT FROM 'notified' OR EXISTS (SELECT 1 FROM public.whatsapp_crm_outbox
-      WHERE handoff_id=h.external_handoff_id AND type='handoff.acknowledged' AND status<>'abandoned') THEN
-    RETURN;
-  END IF;
+  IF h.state IS DISTINCT FROM 'notified' THEN RETURN; END IF;
   PERFORM public.whatsapp_handoff_enqueue(h,p_opportunity_id,'handoff.acknowledged',p_seller,'retryable');
 END $$;
 REVOKE ALL ON FUNCTION public.whatsapp_open_handoff(text),public.whatsapp_handoff_summary(text),

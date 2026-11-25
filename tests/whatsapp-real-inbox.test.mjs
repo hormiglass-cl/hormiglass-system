@@ -414,6 +414,83 @@ test('real inbox parity with isolated RPCs and transport', { timeout: 30000 }, a
     await check(chat(ana).getByRole('region', { name: 'Derivación', exact: true })).toHaveCount(0);
     await check(chat(ana).locator('header')).not.toContainText(/Derivación|En atención/);
   });
+  await t.test('R3-002/R4-003: take and «Atender» in flight together keep independent sending states', async t => {
+    const { page, list, chat } = await open(t, { width: 1440, height: 900 }, '#conversacion=wa-carla');
+    const carla = 'Carla Derivada';
+    await check(list.getByRole('listitem')).toHaveCount(2);
+    await page.evaluate(() => { const fixture = window.inboxFixture; fixture.conversations.push(fixture.handoff); window.dispatchEvent(new Event('focus')); });
+    const thread = chat(carla);
+    const attention = thread.getByRole('region', { name: 'Atención del chat' });
+    const handoff = thread.getByRole('region', { name: 'Derivación', exact: true });
+    const take = attention.getByRole('button', { name: 'Tomar chat' });
+    const attend = handoff.getByRole('button', { name: 'Atender', exact: true });
+    await check(attend).toBeEnabled();
+    // Each request waits until the test releases it.
+    const held = { chat: [], handoff: [] };
+    for (const kind of ['chat', 'handoff']) {
+      await page.route(`**/api/integrations/whatsapp/${kind}`, async route => {
+        await new Promise(resolve => held[kind].push(resolve));
+        await route.fulfill({ json: { status: 'applied', error_code: null } });
+      });
+    }
+    const release = async kind => { await check.poll(() => held[kind].length).toBe(1); held[kind].shift()(); };
+    // Take finishes first: its re-read must not re-enable «Atender».
+    await take.click();
+    await attend.click();
+    await check(take).toBeDisabled();
+    await check(attend).toBeDisabled();
+    await release('chat');
+    await check(attention.getByRole('status')).toHaveText('El asistente confirmó el cambio.');
+    await check(take).toBeEnabled();
+    await check(attend).toBeDisabled();
+    await check(handoff.getByRole('status')).toHaveText('Enviando al asistente…');
+    await release('handoff');
+    await check(handoff.getByRole('status')).toHaveText('El asistente registró que atiendes la derivación.');
+    await check(attend).toBeEnabled();
+    // «Atender» finishes first: its re-read must not re-enable the take.
+    await take.click();
+    await attend.click();
+    await release('handoff');
+    await check(handoff.getByRole('status')).toHaveText('El asistente registró que atiendes la derivación.');
+    await check(attend).toBeEnabled();
+    await check(take).toBeDisabled();
+    await check(attention.getByRole('status')).toHaveText('Enviando al asistente…');
+    await release('chat');
+    await check(take).toBeEnabled();
+  });
+  await t.test('R3-003: the opportunity-keyed «Atender» and «Cerrar contingencia» post the opportunity and keep the row', async t => {
+    const { page, list, row, chat } = await open(t, { width: 1440, height: 900 });
+    const diego = 'Diego Vinculado';
+    await page.evaluate(() => { const fixture = window.inboxFixture; fixture.conversations.push(fixture.linkedHandoff); window.dispatchEvent(new Event('focus')); });
+    await row(diego).click();
+    const thread = chat(diego);
+    const header = thread.locator('header');
+    await check(header).toContainText('OP-303');
+    await check(header).toContainText('Derivación pendiente');
+    const handoff = thread.getByRole('region', { name: 'Derivación', exact: true });
+    const handoffPosts = [];
+    await page.route('**/api/integrations/whatsapp/handoff', async route => {
+      const body = route.request().postDataJSON();
+      handoffPosts.push(body);
+      await page.evaluate(action => {
+        const row = window.inboxFixture.linkedHandoff;
+        row.handoff = action === 'resolve' ? null : { ...row.handoff, state: 'acknowledged' };
+      }, body.action);
+      await route.fulfill({ json: { status: 'applied', error_code: null } });
+    });
+    await handoff.getByRole('button', { name: 'Atender', exact: true }).click();
+    await check(header).toContainText('En atención');
+    await check(handoff.getByRole('button', { name: 'Atender', exact: true })).toHaveCount(0);
+    await handoff.getByRole('button', { name: 'Cerrar contingencia', exact: true }).click();
+    await page.getByRole('dialog', { name: '¿Cerrar la contingencia?' }).getByRole('button', { name: 'Cerrar contingencia', exact: true }).click();
+    await check(handoff.getByRole('status')).toHaveText('El asistente cerró la contingencia.');
+    await check(handoff.getByRole('button')).toHaveCount(0);
+    await check(header).not.toContainText(/Derivación pendiente|En atención/);
+    // The opportunity stays listed and its chat stays open.
+    await check(row(diego)).toContainText('OP-303');
+    await check(list.getByRole('listitem')).toHaveCount(3);
+    assert.deepEqual(handoffPosts, [{ opportunity_id: 'test-3', action: 'acknowledge' }, { opportunity_id: 'test-3', action: 'resolve' }]);
+  });
   await t.test('phone and medium desktop panes support keyboard navigation and preserve the draft', async t => {
     const { page, posts, list, row, chat, card, toggle } = await open(t, { width: 320, height: 500 });
     await row(ana).focus();

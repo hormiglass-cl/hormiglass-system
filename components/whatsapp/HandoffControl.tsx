@@ -6,7 +6,7 @@ import { Button, Dialog } from '../ui/crm';
 
 export type HandoffAction = 'acknowledge' | 'resolve';
 
-/** Result of the last «Atender» / «Cerrar contingencia» (or the acknowledgement sent after a take). */
+/** Result of the last «Atender» / «Cerrar contingencia» click. */
 export type HandoffFeedback =
   | { kind: 'outcome'; action: HandoffAction; status: string; error_code: string | null }
   | { kind: 'refusal'; action: HandoffAction; error: string };
@@ -43,7 +43,6 @@ function describe(feedback: HandoffFeedback): Message | null {
       const code = feedback.error_code ?? 'rejected';
       return { text: REJECTIONS[code] ?? 'El asistente rechazó la solicitud. Si se repite, avisa a soporte.', tone: 'alert', code };
     }
-    case 'unrecorded': return { text: REFUSALS.result_unrecorded, tone: 'status' };
     default: return null;
   }
 }

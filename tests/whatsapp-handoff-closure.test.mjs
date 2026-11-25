@@ -7,6 +7,8 @@ registerHooks({
   resolve(s, c, next) {
     if (s === 'server-only') return { url: 'data:text/javascript,export{}', shortCircuit: true };
     if (s === 'next/headers') return { url: 'data:text/javascript,export const cookies=async()=>({getAll:()=>[],set(){}})', shortCircuit: true };
+    // after(): queued until the test runs it, the way Next runs it once the response is sent.
+    if (s === 'next/server') return { url: 'data:text/javascript,export const after=cb=>(globalThis.__after??=[]).push(cb)', shortCircuit: true };
     if (s === '@supabase/ssr') return { url: 'data:text/javascript,export const createServerClient=(...a)=>globalThis.__supabaseStub(...a)', shortCircuit: true };
     if (s.startsWith('.') && c.parentURL && !/\.[a-z]+$/i.test(s)) {
       const u = new URL(`${s}.ts`, c.parentURL); if (existsSync(u)) return next(u.href, c);
@@ -142,51 +144,95 @@ test('S3: handoff route answers result_unrecorded when the outcome cannot be sto
   assert.equal(response.status, 503); assert.deepEqual(await response.json(), { error: 'result_unrecorded' });
 });
 
-test('S3: an applied chat.take sends the queued acknowledgement for the same chat and reports it', async () => {
+// R4-001/R4-002: the take answers at once; the queued acknowledgement is sent after the response.
+const runAfter = async () => { const callbacks = (globalThis.__after ?? []).splice(0); for (const cb of callbacks) await cb(); };
+function captureErrors() {
+  const logged = []; const original = console.error;
+  console.error = (...args) => logged.push(args);
+  return { logged, restore: () => { console.error = original; } };
+}
+const takeOutcome = { event_id: 'crm-t', type: 'chat.take', status: 'applied', http_status: 200, error_code: null, holder_crm_seller_id: null, ownership_version: 1, owner: 'human' };
+const takeAndAck = ackReply => ({
+  rpc: name => ({ data: /chat_command$/.test(name) ? { event_id: 'crm-t', body: takeBody, reused: false } : { event_id: 'crm-a', body: ackBody, reused: true }, error: null }),
+  bot: init => JSON.parse(init.body).type === 'chat.take' ? reply(200, { result: 'applied', ownership_version: 1 }) : ackReply(),
+});
+test.beforeEach(() => { globalThis.__after = []; });
+
+test('R4-001: an applied chat.take answers with the pre-T3 outcome before the acknowledgement is sent', async () => {
   configure();
-  const s = stubs({
-    rpc: name => ({ data: name === 'whatsapp_conversation_chat_command' ? { event_id: 'crm-t', body: takeBody, reused: false } : { event_id: 'crm-a', body: ackBody, reused: true }, error: null }),
-    bot: init => reply(200, JSON.parse(init.body).type === 'chat.take' ? { result: 'applied', ownership_version: 1 } : { result: 'applied' }),
-  });
-  const response = await chat({ conversation_id: 'wa-chat', action: 'take' });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { event_id: 'crm-t', type: 'chat.take', status: 'applied', http_status: 200, error_code: null, holder_crm_seller_id: null, ownership_version: 1, owner: 'human', acknowledgement: { status: 'applied', error_code: null } });
-  assert.deepEqual(s.rpcCalls, [
-    { name: 'whatsapp_conversation_chat_command', args: { p_conversation_id: 'wa-chat', p_type: 'chat.take' } },
-    { name: 'whatsapp_conversation_handoff_command', args: { p_conversation_id: 'wa-chat', p_type: 'handoff.acknowledged' } },
-  ]);
-  assert.deepEqual(s.botCalls().map(c => c.init.body), [takeBody, ackBody]);
-  assert.deepEqual(s.fetches.filter(f => f.target !== url).map(f => JSON.parse(f.init.body).p_event_id), ['crm-t', 'crm-a']);
+  const errors = captureErrors();
+  try {
+    const s = stubs(takeAndAck(() => reply(200, { result: 'applied' })));
+    const response = await chat({ conversation_id: 'wa-chat', action: 'take' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), takeOutcome, 'exactly the take outcome, no acknowledgement key');
+    assert.deepEqual(s.rpcCalls.map(c => c.name), ['whatsapp_conversation_chat_command'], 'nothing acknowledged before the response');
+    assert.equal(s.botCalls().length, 1);
+    assert.equal(globalThis.__after.length, 1, 'one send scheduled after the response');
+    await runAfter();
+    assert.deepEqual(s.rpcCalls, [
+      { name: 'whatsapp_conversation_chat_command', args: { p_conversation_id: 'wa-chat', p_type: 'chat.take' } },
+      { name: 'whatsapp_conversation_handoff_command', args: { p_conversation_id: 'wa-chat', p_type: 'handoff.acknowledged' } },
+    ]);
+    assert.deepEqual(s.botCalls().map(c => c.init.body), [takeBody, ackBody]);
+    assert.deepEqual(s.fetches.filter(f => f.target !== url).map(f => JSON.parse(f.init.body).p_event_id), ['crm-t', 'crm-a']);
+    assert.deepEqual(errors.logged, [], 'an applied acknowledgement logs nothing');
+  } finally { errors.restore(); }
 });
 
-test('S3: a rejected automatic acknowledgement is reported with its code', async () => {
+test('R4-002: the after-response acknowledgement logs rejections, retries left pending, refusals and failures with ids and codes only', async () => {
   configure();
-  stubs({
-    rpc: name => ({ data: name === 'whatsapp_handoff_command' ? { event_id: 'crm-a', body: ackBody, reused: true } : { event_id: 'crm-t', body: takeBody, reused: false }, error: null }),
-    bot: init => JSON.parse(init.body).type === 'chat.take' ? reply(200, { result: 'applied', ownership_version: 1 }) : reply(409, { error: 'invalid_transition' }),
-  });
-  const response = await chat({ opportunity_id: op, action: 'take' });
-  assert.deepEqual((await response.json()).acknowledgement, { status: 'rejected', error_code: 'invalid_transition' });
+  const errors = captureErrors();
+  try {
+    const cases = [
+      [takeAndAck(() => reply(409, { error: 'invalid_transition', detail: 'Hola cliente' })), { take_event_id: 'crm-t', event_id: 'crm-a', status: 'rejected', error_code: 'invalid_transition' }],
+      [takeAndAck(() => reply(503, {})), { take_event_id: 'crm-t', event_id: 'crm-a', status: 'retryable', error_code: null }],
+      [{ ...takeAndAck(unexpected), rpc: name => /chat_command$/.test(name) ? { data: { event_id: 'crm-t', body: takeBody, reused: false }, error: null } : { data: null, error: { code: 'P0001', message: 'command_in_progress' } } }, { take_event_id: 'crm-t', error_code: 'command_in_progress' }],
+      [{ ...takeAndAck(unexpected), rpc: name => { if (/chat_command$/.test(name)) return { data: { event_id: 'crm-t', body: takeBody, reused: false }, error: null }; throw new Error('Hola cliente'); } }, { take_event_id: 'crm-t', error_code: 'acknowledgement_failed' }],
+    ];
+    for (const [setup, expected] of cases) {
+      errors.logged.length = 0;
+      stubs(setup);
+      assert.deepEqual(await (await chat({ conversation_id: 'wa-chat', action: 'take' })).json(), takeOutcome);
+      await runAfter();
+      assert.deepEqual(errors.logged, [['WhatsApp handoff acknowledgement after chat.take', expected]], JSON.stringify(expected));
+      assert.ok(!JSON.stringify(errors.logged).includes('Hola'), 'no message text or payload');
+    }
+    // The recording fails: the queued row stays sending and is logged as unrecorded.
+    errors.logged.length = 0;
+    stubs(takeAndAck(() => reply(200, { result: 'applied' })));
+    await chat({ conversation_id: 'wa-chat', action: 'take' });
+    const store = globalThis.fetch;
+    globalThis.fetch = async (target, init) => String(target) === url || JSON.parse(init.body).p_event_id === 'crm-t' ? store(target, init) : reply(500, {});
+    await runAfter();
+    assert.deepEqual(errors.logged, [['WhatsApp handoff acknowledgement after chat.take', { take_event_id: 'crm-t', event_id: 'crm-a', error_code: 'result_unrecorded' }]]);
+  } finally { errors.restore(); }
 });
 
-test('S3: no acknowledgement without an applied take or when the handoff RPC refuses', async () => {
+test('R4-002: nothing to acknowledge is not an error, and only an applied take schedules a send', async () => {
   configure();
-  // Applied take, but nothing to acknowledge: the response is exactly the take outcome.
-  let s = stubs({
-    rpc: name => name === 'whatsapp_chat_command' ? { data: { event_id: 'crm-t', body: takeBody, reused: false }, error: null } : { data: null, error: { code: 'P0001', message: 'no_open_handoff' } },
-    bot: () => reply(200, { result: 'applied', ownership_version: 1 }),
-  });
-  let response = await chat({ opportunity_id: op, action: 'take' });
-  assert.deepEqual(await response.json(), { event_id: 'crm-t', type: 'chat.take', status: 'applied', http_status: 200, error_code: null, holder_crm_seller_id: null, ownership_version: 1, owner: 'human' });
-  assert.equal(s.botCalls().length, 1);
-  assert.deepEqual(s.rpcCalls.map(c => c.name), ['whatsapp_chat_command', 'whatsapp_handoff_command']);
-  // A rejected take and an applied release never try to acknowledge.
-  for (const [action, botReply] of [['take', reply(409, { error: 'ownership_conflict' })], ['release', reply(200, { result: 'applied', ownership_version: 2 })]]) {
-    s = stubs({ rpc: () => ({ data: { event_id: 'crm-t', body: takeBody, reused: false }, error: null }), bot: () => botReply });
-    if (action === 'release') types['crm-t'] = 'chat.release';
-    response = await chat({ conversation_id: 'wa-chat', action });
-    assert.equal((await response.json()).acknowledgement, undefined, action);
-    assert.deepEqual(s.rpcCalls.map(c => c.name), ['whatsapp_conversation_chat_command'], action);
+  const errors = captureErrors();
+  const original = types['crm-t'];
+  try {
+    for (const code of ['no_open_handoff', 'already_acknowledged']) {
+      const s = stubs({ rpc: name => name === 'whatsapp_chat_command' ? { data: { event_id: 'crm-t', body: takeBody, reused: false }, error: null } : { data: null, error: { code: 'P0001', message: code } }, bot: () => reply(200, { result: 'applied', ownership_version: 1 }) });
+      assert.deepEqual(await (await chat({ opportunity_id: op, action: 'take' })).json(), takeOutcome);
+      await runAfter();
+      assert.deepEqual(s.rpcCalls.map(c => c.name), ['whatsapp_chat_command', 'whatsapp_handoff_command']);
+      assert.equal(s.botCalls().length, 1);
+    }
+    assert.deepEqual(errors.logged, []);
+    // A rejected take and an applied release never try to acknowledge.
+    for (const [action, botReply] of [['take', reply(409, { error: 'ownership_conflict' })], ['release', reply(200, { result: 'applied', ownership_version: 2 })]]) {
+      const s = stubs({ rpc: () => ({ data: { event_id: 'crm-t', body: takeBody, reused: false }, error: null }), bot: () => botReply });
+      if (action === 'release') types['crm-t'] = 'chat.release';
+      const body = await (await chat({ conversation_id: 'wa-chat', action })).json();
+      assert.equal(Object.hasOwn(body, 'acknowledgement'), false, action);
+      assert.equal(globalThis.__after.length, 0, action);
+      assert.deepEqual(s.rpcCalls.map(c => c.name), ['whatsapp_conversation_chat_command'], action);
+    }
+  } finally {
+    types['crm-t'] = original;
+    errors.restore();
   }
-  types['crm-t'] = 'chat.take';
 });
