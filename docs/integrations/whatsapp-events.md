@@ -10,16 +10,16 @@ Agreed in [the CRM 1.3 response](whatsapp-events-1.3-crm-response.md) and [the c
 
 | Type | `data` | 200 result |
 |---|---|---|
-| `contact.upserted` | `revision` (1–2147483647), `phone` (E.164), optional `name` (1–200, or `null` to remove) | `{event_id, result}`: `applied`, `ignored_stale` (revision not higher), `duplicate` (same `event_id` replayed) |
+| `contact.upserted` | `revision` (1–2147483647), `phone` (E.164), optional `name` (1–200; absent or `null` means no name, each revision replaces the previous one) | `{event_id, result}`: `applied`, `ignored_stale` (revision not higher), `duplicate` (same `event_id` replayed) |
 | `contact.state` | `state_version`, `state` (`ready_to_quote`, `handed_off`, `seller_held`, `qualifying`, `idle`), `changed_at` (UTC), optional `progress` (integer 0–100 or `null`), `stage` (`^[a-z][a-z0-9_]{0,63}$` or `null`; unknown ids are stored), `conversation_id` (or `null`) | same as `contact.upserted`, ordered only by `state_version` |
 | Other types | the 1.2 `data`, plus the backfill fields below | the 1.2 result of the same event |
 
-**Backfill fields** (only `"historical": true`; any other value is `400`):
+**Backfill fields** (only `"historical": true`; any other value, or a backfill field on a type that does not take it, is `400`):
 - `lead.qualified`: `outcome` is required with `historical` (`won`, `lost`, `open`); `closed_at` (UTC) is required for `won`/`lost` and absent for `open`. `open` creates the opportunity as in 1.2 and notifies nobody. `won`/`lost` are stored in the contact's history only (`whatsapp_historical_leads`), with no customer or opportunity: `{event_id, status: "historical", crm_customer_id: null, crm_opportunity_id: null}` (`status: "duplicate"` on replay).
 - `handoff.created`: optional `resolved_at` (UTC), only with `historical`. With it, the handoff is stored `resolved`, without routing keys being required and without notifying: `{event_id, external_handoff_id, crm_case_id: null, crm_opportunity_id, status: "historical"}`; a `crm_opportunity_id` that does not exist is `422 invalid_opportunity`. Without it, the 1.2d rules apply in full.
 - `message.new`: stored with `whatsapp_messages.historical = true`; content keeps the 1.2 fields only.
 
-**Ownership.** `ownership.taken`/`released` update the conversation's row as in 1.2 and the customer's counter (`whatsapp_contact_ownership`), each only when the version is higher.
+**Ownership.** The customer's counter (`whatsapp_contact_ownership`) decides, whatever conversation the event names. A version higher than the customer's updates it and the named conversation's row, as in 1.2. A lower or equal one changes nothing and answers the customer's current state; the same version with another state is `409 ownership_conflict`. The answer always carries the customer's version.
 
 ## Revision 1.2a wire contract (local; not live on dev yet)
 

@@ -78,7 +78,7 @@ DECLARE
   tsre constant text := '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$';
   stripped jsonb; result jsonb; old_event public.whatsapp_event_inbox%ROWTYPE;
   h public.whatsapp_handoffs%ROWTYPE; hl public.whatsapp_historical_leads%ROWTYPE;
-  episode text; opportunity uuid; v integer;
+  episode text; opportunity uuid; v integer; field text; o public.whatsapp_contact_ownership%ROWTYPE;
 BEGIN
   -- Envelope: contact_id always; conversation_id on every type except contact.*.
   IF jsonb_typeof(p_event) IS DISTINCT FROM 'object' OR p_event->'schema_version' IS DISTINCT FROM '1'::jsonb
@@ -116,6 +116,15 @@ BEGIN
   THEN RAISE EXCEPTION 'invalid_event'; END IF;
   IF typ='contact.state' THEN PERFORM (d->>'changed_at')::timestamptz; END IF;
 
+  -- Ownership data is read before the 1.2 path (the customer's counter may answer alone): same rules.
+  IF typ IN ('ownership.taken','ownership.released') AND (
+    d - CASE WHEN typ='ownership.taken' THEN ARRAY['version','crm_seller_id','source'] ELSE ARRAY['version','reason'] END <> '{}'::jsonb
+    OR jsonb_typeof(d->'version') IS DISTINCT FROM 'number' OR d->>'version' !~ '^[0-9]{1,10}$' OR (d->>'version')::numeric NOT BETWEEN 1 AND 2147483647
+    OR (typ='ownership.taken' AND (NOT (d ? 'crm_seller_id') OR jsonb_typeof(d->'source') IS DISTINCT FROM 'string' OR d->>'source' NOT IN ('clickup','crm')
+      OR (d->'crm_seller_id'<>'null'::jsonb AND (jsonb_typeof(d->'crm_seller_id') IS DISTINCT FROM 'string' OR d->>'crm_seller_id' !~* uuidre))))
+    OR (typ='ownership.released' AND (jsonb_typeof(d->'reason') IS DISTINCT FROM 'string'
+      OR d->>'reason' NOT IN ('seller_released','sla_expired','customer_new_quote','opportunity_closed')))
+  ) THEN RAISE EXCEPTION 'invalid_event'; END IF;
   -- Same integration lock and replay as the 1.2 path.
   PERFORM pg_advisory_xact_lock(174931,1);
   SELECT * INTO old_event FROM public.whatsapp_event_inbox WHERE event_id=eid;
@@ -156,6 +165,9 @@ BEGIN
       OR jsonb_typeof(d->'revision') IS DISTINCT FROM 'number' OR d->>'revision' !~ '^[0-9]{1,10}$' OR (d->>'revision')::numeric NOT BETWEEN 1 AND 2147483647
       OR jsonb_typeof(d->'crm_seller_id') IS DISTINCT FROM 'string' OR d->>'crm_seller_id' !~* uuidre
     THEN RAISE EXCEPTION 'invalid_event'; END IF;
+    FOR field IN SELECT jsonb_object_keys(stripped) LOOP
+      IF field NOT IN ('revision','site','items','ai_summary') AND jsonb_typeof(stripped->field) IS DISTINCT FROM 'string' THEN RAISE EXCEPTION 'invalid_event'; END IF;
+    END LOOP;
     PERFORM public.whatsapp_validate_lead12(stripped);
     IF EXISTS(SELECT 1 FROM public.whatsapp_lead_links WHERE external_lead_id=d->>'lead_id') THEN RAISE EXCEPTION 'identity_conflict'; END IF;
     SELECT * INTO hl FROM public.whatsapp_historical_leads WHERE external_lead_id=d->>'lead_id';
@@ -198,9 +210,19 @@ BEGIN
     END IF;
     result := jsonb_build_object('event_id',eid,'external_handoff_id',h.external_handoff_id,'crm_case_id',NULL,
       'crm_opportunity_id',h.opportunity_id,'status','historical');
+  ELSIF typ IN ('ownership.taken','ownership.released')
+    AND EXISTS(SELECT 1 FROM public.whatsapp_contact_ownership WHERE contact_id=cid AND version>=(d->>'version')::integer) THEN
+    -- The customer's counter decides: not newer than it, the event changes nothing and answers the
+    -- customer's current state, whatever conversation it names. Same version, other state: conflict.
+    SELECT * INTO o FROM public.whatsapp_contact_ownership WHERE contact_id=cid FOR UPDATE;
+    IF o.version=(d->>'version')::integer AND (o.owner IS DISTINCT FROM CASE WHEN typ='ownership.taken' THEN 'human' ELSE 'bot' END
+      OR o.crm_seller_id IS DISTINCT FROM (d->>'crm_seller_id')::uuid OR o.source IS DISTINCT FROM d->>'source'
+      OR o.release_reason IS DISTINCT FROM d->>'reason') THEN RAISE EXCEPTION 'ownership_conflict'; END IF;
+    result := jsonb_build_object('event_id',eid,'ownership_version',o.version,'owner',o.owner,'crm_seller_id',o.crm_seller_id,'source',o.source);
   ELSE
-    -- Everything else is the 1.2 event without contact_id and the historical fields.
-    stripped := d - ARRAY['historical','outcome','resolved_at'];
+    -- Everything else is the 1.2 event without contact_id and its backfill fields; any backfill
+    -- field the type does not take stays in and the 1.2 path rejects it.
+    stripped := d - CASE WHEN typ='lead.qualified' THEN ARRAY['historical','outcome'] ELSE ARRAY['historical'] END;
     IF hist AND typ='lead.qualified' THEN PERFORM set_config('whatsapp.quiet','on',true); END IF;
     result := public.whatsapp_receive_event((p_event - 'contact_id') || jsonb_build_object('protocol_revision','1.2','data',stripped),p_hash);
     PERFORM set_config('whatsapp.quiet','',true);
@@ -219,6 +241,11 @@ BEGIN
         ON CONFLICT(contact_id) DO UPDATE SET version=excluded.version,owner=excluded.owner,crm_seller_id=excluded.crm_seller_id,
           source=excluded.source,release_reason=excluded.release_reason,updated_at=now()
         WHERE whatsapp_contact_ownership.version<excluded.version;
+      -- Answer with the customer's state; the inbox keeps the same answer for replays.
+      SELECT * INTO o FROM public.whatsapp_contact_ownership WHERE contact_id=cid;
+      result := jsonb_build_object('event_id',eid,'ownership_version',o.version,'owner',o.owner,'crm_seller_id',o.crm_seller_id,'source',o.source);
+      UPDATE public.whatsapp_event_inbox SET result=jsonb_build_object('event_id',eid,'ownership_version',o.version,'owner',o.owner,
+        'crm_seller_id',o.crm_seller_id,'source',o.source) WHERE event_id=eid;
     END IF;
     -- The 1.2 path already recorded the event in the inbox.
     RETURN result;

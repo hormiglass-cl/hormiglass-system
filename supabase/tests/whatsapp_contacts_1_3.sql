@@ -131,4 +131,21 @@ SELECT pg_temp.assert_true((SELECT version=12 AND owner='human' AND crm_seller_i
   FROM whatsapp_contact_ownership WHERE contact_id='wa-t-contact-1'),'contact ownership');
 SELECT pg_temp.assert_true(pg_temp.receive(pg_temp.e13('c13-o2','ownership.released','wa-t-contact-1','wa-t-conv-1','{"version":13,"reason":"seller_released"}'))->>'owner'='bot','released');
 SELECT pg_temp.assert_true((SELECT version=13 AND owner='bot' AND release_reason='seller_released' FROM whatsapp_contact_ownership WHERE contact_id='wa-t-contact-1'),'contact released');
+-- The customer's counter decides, whatever the conversation: a lower version on a new conversation is stale.
+SELECT pg_temp.assert_true(pg_temp.receive(pg_temp.e13('c13-o3','ownership.taken','wa-t-contact-1','wa-t-conv-1b',
+  '{"version":9,"crm_seller_id":"10000000-0000-4000-8000-000000000001","source":"crm"}'))
+  = '{"event_id":"c13-o3","ownership_version":13,"owner":"bot","crm_seller_id":null,"source":null}'::jsonb,'stale take answers the contact state');
+SELECT pg_temp.assert_true((SELECT count(*)=0 FROM whatsapp_ownership WHERE conversation_id='wa-t-conv-1b'),'stale take writes no conversation row');
+SELECT pg_temp.assert_true((SELECT version=13 AND owner='bot' FROM whatsapp_contact_ownership WHERE contact_id='wa-t-contact-1'),'stale take keeps the contact state');
+SELECT pg_temp.reject(pg_temp.e13('c13-o4','ownership.taken','wa-t-contact-1','wa-t-conv-1b',
+  '{"version":13,"crm_seller_id":"10000000-0000-4000-8000-000000000001","source":"crm"}'),'ownership_conflict');
+SELECT pg_temp.assert_true(pg_temp.receive(pg_temp.e13('c13-o5','ownership.taken','wa-t-contact-1','wa-t-conv-1b',
+  '{"version":14,"crm_seller_id":"10000000-0000-4000-8000-000000000001","source":"crm"}'))->>'ownership_version'='14','newer take on another conversation');
+SELECT pg_temp.assert_true((SELECT version=14 AND owner='human' FROM whatsapp_contact_ownership WHERE contact_id='wa-t-contact-1'),'contact follows the newer take');
+SELECT pg_temp.assert_true((SELECT version=14 AND owner='human' FROM whatsapp_ownership WHERE conversation_id='wa-t-conv-1b'),'conversation row of the newer take');
+-- Backfill fields on a type that does not take them are rejected, not dropped.
+SELECT pg_temp.reject(pg_temp.msg13('c13-x1','c13-m-x1','wa-t-contact-2','wa-t-conv-2','{"outcome":"won"}'),'invalid_event');
+SELECT pg_temp.reject(pg_temp.msg13('c13-x2','c13-m-x2','wa-t-contact-2','wa-t-conv-2','{"historical":true,"resolved_at":"2026-10-01T12:00:00Z"}'),'invalid_event');
+SELECT pg_temp.reject(pg_temp.lead13('c13-x3','c13-lead-x','wa-t-contact-5','wa-t-conv-5','{"historical":true,"outcome":"open","resolved_at":"2026-10-01T12:00:00Z"}'),'invalid_event');
+SELECT pg_temp.reject(pg_temp.lead13('c13-x4','c13-lead-x','wa-t-contact-5','wa-t-conv-5','{"historical":true,"outcome":"won","closed_at":"2026-10-15T10:00:00Z","title":5}'),'invalid_event');
 RESET ROLE;
