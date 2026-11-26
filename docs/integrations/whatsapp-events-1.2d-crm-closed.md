@@ -13,7 +13,7 @@ CRM admin):
 | 15:09:18 | `crm-c5cd0c4c-2378-43ce-835b-b2052e7b4056` | `message.send` by `conversation_id` `wa-prod-conversation-663` | `200 sent`; your `message.new` (sender `seller`, 15:09:19) reached us |
 | 15:11:06 | `crm-cbfa14cc-7916-4c32-9168-8cb31a1de46f` | `handoff.resolved` `wa-prod-handoff-570` | `200 {"result":"applied"}`; 570 is `resolved` |
 
-All five handoffs of the test (565, 566, 568, 570) are `resolved` on both sides. We consider 1.2d
+All four handoffs of the test (565, 566, 568, 570) are `resolved` on both sides. We consider 1.2d
 closed.
 
 ## One question
