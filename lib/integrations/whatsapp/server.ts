@@ -1,5 +1,5 @@
 import 'server-only';
-import type { WhatsAppEvent } from './events';
+import { backfillFields, withoutKeys, type WhatsAppEvent } from './events';
 import { parseCrmEventsConfig, readBoundedJson, type SendResult } from './crm-sender';
 
 const DEV_URL = 'https://whbqrracrxmeuyerrbdg.supabase.co';
@@ -18,7 +18,7 @@ const knownErrors: Record<string, number> = {
   event_conflict: 409, identity_conflict: 409, revision_conflict: 409,
   ownership_conflict: 409, protocol_revision_required: 409,
   rut_required: 422, invalid_seller: 422, ambiguous_customer: 422,
-  invalid_opportunity: 422, invalid_event: 400,
+  invalid_opportunity: 422, contact_mismatch: 422, invalid_event: 400,
 };
 export async function persistEvent(config: NonNullable<ReturnType<typeof receiverConfig>>, event: WhatsAppEvent, hash: string) {
   try {
@@ -47,53 +47,68 @@ export async function persistEvent(config: NonNullable<ReturnType<typeof receive
     const uuid = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
     let keys: string[];
     let valid: boolean;
-    switch (event.type) {
+    // 1.3: contact.* and the closed history have their own results; every other event answers as
+    // the same event in 1.2, without contact_id and the backfill fields.
+    const r13 = event.protocol_revision === '1.3';
+    const { outcome, resolved_at: resolvedAt } = event.data;
+    const checked: WhatsAppEvent = r13 ? { ...event, protocol_revision: '1.2', data: withoutKeys(event.data, backfillFields) } : event;
+    if (r13 && (event.type === 'contact.upserted' || event.type === 'contact.state')) {
+      keys = ['event_id', 'result']; valid = ['applied', 'ignored_stale', 'duplicate'].includes(result.result);
+    } else if (r13 && event.type === 'lead.qualified' && (outcome === 'won' || outcome === 'lost')) {
+      keys = ['event_id', 'crm_customer_id', 'crm_opportunity_id', 'status'];
+      valid = result.crm_customer_id === null && result.crm_opportunity_id === null && ['historical', 'duplicate'].includes(result.status);
+    } else if (r13 && event.type === 'handoff.created' && resolvedAt !== undefined) {
+      keys = ['event_id', 'external_handoff_id', 'crm_case_id', 'crm_opportunity_id', 'status'];
+      valid = result.external_handoff_id === event.data.handoff_id && result.crm_case_id === null
+        && (result.crm_opportunity_id === null || uuid(result.crm_opportunity_id)) && result.status === 'historical';
+    } else switch (checked.type) {
       case 'lead.qualified':
         keys = ['event_id', 'crm_customer_id', 'crm_opportunity_id'];
         valid = uuid(result.crm_customer_id) && uuid(result.crm_opportunity_id);
         // 1.2 results carry the processing status (S5); 1.1/legacy results stay unchanged.
-        if (event.protocol_revision === '1.2') { keys.push('status'); valid = valid && ['created', 'updated', 'ignored_stale', 'duplicate'].includes(result.status); }
+        if (checked.protocol_revision === '1.2') { keys.push('status'); valid = valid && ['created', 'updated', 'ignored_stale', 'duplicate'].includes(result.status); }
         break;
       case 'message.new':
         keys = ['event_id', 'crm_message_id']; valid = uuid(result.crm_message_id);
-        if (event.protocol_revision === '1.2') { keys.push('status'); valid = valid && ['created', 'duplicate'].includes(result.status); }
+        if (checked.protocol_revision === '1.2') { keys.push('status'); valid = valid && ['created', 'duplicate'].includes(result.status); }
         break;
       case 'ownership.taken':
       case 'ownership.released': {
         keys = ['event_id', 'ownership_version', 'owner'];
-        valid = Number.isInteger(result.ownership_version) && result.ownership_version >= Number(event.data.version) && result.ownership_version <= 2147483647;
-        if (event.protocol_revision === '1.1' || event.protocol_revision === '1.2') {
+        valid = Number.isInteger(result.ownership_version) && result.ownership_version >= Number(checked.data.version) && result.ownership_version <= 2147483647;
+        if (checked.protocol_revision === '1.1' || checked.protocol_revision === '1.2') {
           keys.push('crm_seller_id', 'source');
           // A stale 1.1 request may observe newer 1.2 CRM-originated state.
           // Input gating and the equal-version check below still enforce the requested source.
           const humanSources = ['clickup', 'crm'];
           valid = valid && ((result.owner === 'bot' && result.crm_seller_id === null && result.source === null)
             || (result.owner === 'human' && (result.crm_seller_id === null || uuid(result.crm_seller_id)) && humanSources.includes(result.source)));
-          if (result.ownership_version === event.data.version) {
-            valid = valid && (event.type === 'ownership.released' ? result.owner === 'bot'
-              : result.owner === 'human' && (result.crm_seller_id === event.data.crm_seller_id
-                || (typeof result.crm_seller_id === 'string' && typeof event.data.crm_seller_id === 'string' && result.crm_seller_id.toLowerCase() === event.data.crm_seller_id.toLowerCase())) && result.source === event.data.source);
+          if (result.ownership_version === checked.data.version) {
+            valid = valid && (checked.type === 'ownership.released' ? result.owner === 'bot'
+              : result.owner === 'human' && (result.crm_seller_id === checked.data.crm_seller_id
+                || (typeof result.crm_seller_id === 'string' && typeof checked.data.crm_seller_id === 'string' && result.crm_seller_id.toLowerCase() === checked.data.crm_seller_id.toLowerCase())) && result.source === checked.data.source);
           }
         } else valid = valid && result.owner === 'bot';
         break;
       }
       case 'handoff.created':
         keys = ['event_id', 'external_handoff_id', 'crm_case_id', 'crm_opportunity_id', 'status'];
-        if (event.protocol_revision === '1.1' || event.protocol_revision === '1.2') {
+        if (checked.protocol_revision === '1.1' || checked.protocol_revision === '1.2') {
           keys.push('routing_status');
-          valid = result.external_handoff_id === event.data.handoff_id
+          valid = result.external_handoff_id === checked.data.handoff_id
             && ['pending_routing', 'routed'].includes(result.routing_status)
-            && ((event.data.kind === 'operational' && result.status === 'operational' && result.crm_case_id === null && result.crm_opportunity_id === null)
-              || (event.data.kind !== 'operational' && result.status === 'pending_association' && result.crm_case_id === null && result.crm_opportunity_id === null
-                && (result.routing_status === 'pending_routing' || (event.protocol_revision === '1.2' && Object.hasOwn(event.data, 'crm_seller_id'))))
-              || (event.data.kind === 'commercial' && result.status === 'associated' && result.crm_case_id === null && uuid(result.crm_opportunity_id))
-              || (event.data.kind === 'complaint' && result.status === 'associated' && uuid(result.crm_case_id) && uuid(result.crm_opportunity_id)));
+            && ((checked.data.kind === 'operational' && result.status === 'operational' && result.crm_case_id === null && result.crm_opportunity_id === null)
+              || (checked.data.kind !== 'operational' && result.status === 'pending_association' && result.crm_case_id === null && result.crm_opportunity_id === null
+                && (result.routing_status === 'pending_routing' || (checked.protocol_revision === '1.2' && Object.hasOwn(checked.data, 'crm_seller_id'))))
+              || (checked.data.kind === 'commercial' && result.status === 'associated' && result.crm_case_id === null && uuid(result.crm_opportunity_id))
+              || (checked.data.kind === 'complaint' && result.status === 'associated' && uuid(result.crm_case_id) && uuid(result.crm_opportunity_id)));
           break;
         }
-        valid = result.external_handoff_id === event.data.handoff_id && (
-          (result.status === 'associated' && event.data.kind === 'complaint' && uuid(result.crm_case_id) && uuid(result.crm_opportunity_id)) ||
-          (result.status === (event.data.kind === 'complaint' ? 'pending_association' : 'operational') && result.crm_case_id === null && result.crm_opportunity_id === null)
+        valid = result.external_handoff_id === checked.data.handoff_id && (
+          (result.status === 'associated' && checked.data.kind === 'complaint' && uuid(result.crm_case_id) && uuid(result.crm_opportunity_id)) ||
+          (result.status === (checked.data.kind === 'complaint' ? 'pending_association' : 'operational') && result.crm_case_id === null && result.crm_opportunity_id === null)
         ); break;
+      default: keys = []; valid = false;
     }
     if (!valid || Object.keys(result).length !== keys.length || Object.keys(result).some(key => !keys.includes(key))) throw new Error('invalid_result');
     return result;

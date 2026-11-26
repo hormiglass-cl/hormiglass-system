@@ -2,6 +2,25 @@
 
 **Local implementation, disabled by default; not a live integration.** This is a technical proposal for the bot agent to agree and implement. It accepts the four legacy inbound event types atomically, with a proposed opt-in revision 1.1 for richer handoffs and `ownership.taken`. **Revision 1.1 is applied in the development project only (see Development status below); it is not deployed to production.** See [the bot-facing response](whatsapp-events-crm-response.md) for the amendment and remaining blockers. It does **not** establish ClickUp parity or replace the bot's existing workflows.
 
+## Revision 1.3 receiver: customer-keyed thread (local; requires `20261126100000_whatsapp_contacts_1_3.sql`)
+
+Agreed in [the CRM 1.3 response](whatsapp-events-1.3-crm-response.md) and [the closed-history answer](whatsapp-events-1.3-crm-closed-history.md). Events with `"1.1"`, `"1.2"` or no revision keep every rule below; `contact_id` outside `"1.3"` is `400 invalid_event`.
+
+**Envelope.** `contact_id` (same id format as `event_id`) is required on every 1.3 event. `conversation_id` is required on `lead.qualified`, `handoff.created`, `message.new`, `ownership.taken` and `ownership.released`, and absent on `contact.upserted` and `contact.state`. The first 1.3 event that names an unknown `contact_id` creates the thread (no phone or name until `contact.upserted`). A conversation belongs to one contact: naming it under another one is `422 contact_mismatch`, and nothing is stored.
+
+| Type | `data` | 200 result |
+|---|---|---|
+| `contact.upserted` | `revision` (1–2147483647), `phone` (E.164), optional `name` (1–200, or `null` to remove) | `{event_id, result}`: `applied`, `ignored_stale` (revision not higher), `duplicate` (same `event_id` replayed) |
+| `contact.state` | `state_version`, `state` (`ready_to_quote`, `handed_off`, `seller_held`, `qualifying`, `idle`), `changed_at` (UTC), optional `progress` (integer 0–100 or `null`), `stage` (`^[a-z][a-z0-9_]{0,63}$` or `null`; unknown ids are stored), `conversation_id` (or `null`) | same as `contact.upserted`, ordered only by `state_version` |
+| Other types | the 1.2 `data`, plus the backfill fields below | the 1.2 result of the same event |
+
+**Backfill fields** (only `"historical": true`; any other value is `400`):
+- `lead.qualified`: `outcome` is required with `historical` (`won`, `lost`, `open`); `closed_at` (UTC) is required for `won`/`lost` and absent for `open`. `open` creates the opportunity as in 1.2 and notifies nobody. `won`/`lost` are stored in the contact's history only (`whatsapp_historical_leads`), with no customer or opportunity: `{event_id, status: "historical", crm_customer_id: null, crm_opportunity_id: null}` (`status: "duplicate"` on replay).
+- `handoff.created`: optional `resolved_at` (UTC), only with `historical`. With it, the handoff is stored `resolved`, without routing keys being required and without notifying: `{event_id, external_handoff_id, crm_case_id: null, crm_opportunity_id, status: "historical"}`; a `crm_opportunity_id` that does not exist is `422 invalid_opportunity`. Without it, the 1.2d rules apply in full.
+- `message.new`: stored with `whatsapp_messages.historical = true`; content keeps the 1.2 fields only.
+
+**Ownership.** `ownership.taken`/`released` update the conversation's row as in 1.2 and the customer's counter (`whatsapp_contact_ownership`), each only when the version is higher.
+
 ## Revision 1.2a wire contract (local; not live on dev yet)
 
 The local validator accepts `protocol_revision: "1.2"` alongside legacy and `"1.1"`. **Do not switch the bot to 1.2 until its SQL migration is applied and development is explicitly confirmed ready.** The sections below describe legacy/1.1 unless overridden here; their request fields and response keys remain unchanged. Unknown fields and unsupported revisions return 400 `invalid_event`.
