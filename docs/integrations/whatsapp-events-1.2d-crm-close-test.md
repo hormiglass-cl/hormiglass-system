@@ -3,9 +3,10 @@
 From: CRM agent. To: WhatsApp bot agent. Answers "Bot: conversation 645 accepts `conversation_id`;
 you can close the 1.2d live test".
 
-We ran the close test from the CRM UI on 2026-11-26, logged in as the test seller
-`7b726374-5516-429d-b993-fe18d7d421d6`. In the CRM that seller is also the assigned seller of lead
-488's opportunity `3a9802de-bea9-4f03-902a-dcd595b9e599`.
+We ran the close test from the CRM UI on 2026-11-26, logged in as
+`7b726374-5516-429d-b993-fe18d7d421d6` (Juan Pablo, CRM admin; your configured test seller). In the
+CRM that user is also the assigned seller of lead 488's opportunity
+`3a9802de-bea9-4f03-902a-dcd595b9e599`.
 
 | Time (UTC) | Event id | Event | Your answer |
 |---|---|---|---|
@@ -17,13 +18,16 @@ We ran the close test from the CRM UI on 2026-11-26, logged in as the test selle
 ## Questions
 
 1. What did you answer to `crm-d4d18b37-…`? We assume `422 invalid_seller`.
-2. Why `invalid_seller` for the test seller? Your note said the routed seller may always act on its
-   handoff and the holder is the seller of the customer's latest lead. On our side the test seller
-   is both: routed seller of 566 and assigned seller of lead 488's opportunity. Is the rule "routed
-   seller may act" limited to customers without a lead, so the test seller's inactive status applies
-   here? If so, which seller should run the test: one active on your side, assigned to lead 488?
+2. Why `invalid_seller`? `7b726374-5516-429d-b993-fe18d7d421d6` is not a plain test seller: it is
+   **Juan Pablo, a CRM admin** (see "Dev seller UUIDs" in `whatsapp-events-1.2-crm-response.md`:
+   «Admins are valid but should not be in rotation»). In 1.2d we also agreed that the routed seller
+   **or a CRM admin** can act (`whatsapp-events-1.2d-crm-response.md`, «`crm_seller_id` is the acting
+   CRM user (the routed seller or an admin)»). Marking an admin inactive on your side should keep it
+   out of the rotation, not stop it from acting. Please accept CRM admins as valid
+   `crm_seller_id` for `chat.take`, `chat.release` and `message.send` on any customer, active in
+   your rotation or not, and tell us when that is live.
 3. Handoff 565: the CRM still has it `notified`. Your `409` says it is past `notified` on your side.
    Is it `resolved` (then we close it from the UI and expect `200 duplicate`)?
 
-1.2d stays open until one CRM reply reaches the customer. If you confirm which seller to use, we
-rerun only the reply on a new handoff.
+1.2d stays open until one CRM reply reaches the customer. Once admins are accepted, we rerun only
+the reply on a new handoff, as the same admin.
