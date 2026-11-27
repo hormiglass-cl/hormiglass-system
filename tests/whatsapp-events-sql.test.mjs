@@ -453,6 +453,131 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
         current = next;
       }
     });
+    const inboxMigration = 'supabase/migrations/20261127130000_whatsapp_contact_inbox.sql';
+    execFileSync('psql', [...args, '-f', resolve(inboxMigration)], opts);
+    execFileSync('psql', [...args, '-f', resolve('supabase/tests/whatsapp_contact_inbox.sql')], opts);
+    const inbox = 'SELECT whatsapp_contact_inbox();';
+    const history = id => `SELECT whatsapp_contact_history('${id}');`;
+    const contactState = id => `SELECT whatsapp_contact_inbox_chat_state('${id}');`;
+    const rowsFor = async (user = 2) => ok(await call(inbox, 'authenticated', user));
+    const findContact = (rows, id) => rows.find(r => r.contact_id === id);
+    await t.test('S3d.1: contact order is state, descending progress, inbound time (nulls last), then stable key', async () => {
+      const ids = ['ready', 'handoff', 'held', 'progress', 'newer', 'a', 'b', 'null', 'low', 'idle', 'upsert'];
+      const readRanked = async () => (await rowsFor()).filter(r => ids.some(id => r.contact_id === `ci-${id}`));
+      const rows = await readRanked();
+      assert.deepEqual(rows.map(r => r.contact_id), ids.map(id => `ci-${id}`));
+      assert.deepEqual(rows.map(r => r.state), ['ready_to_quote', 'handed_off', 'seller_held',
+        ...Array(6).fill('qualifying'), 'idle', null]);
+      assert.deepEqual(rows.map(r => r.progress), [0, 100, 100, 90, 40, 40, 40, 40, 10, 100, null]);
+      assert.equal(rows[0].stage, 'unknown_stage');
+      assert.equal(findContact(rows, 'ci-null').last_inbound_at, null);
+      assert.equal(new Date(findContact(rows, 'ci-newer').last_inbound_at).toISOString(), '2026-10-17T12:00:00.123Z');
+      const outbound = { message_id: 'ci-out', direction: 'outbound', sender: 'seller', text: 'New outbound',
+        sent_at: '2026-11-28T15:00:00Z', crm_seller_id: seller2 };
+      const event_id = 'ci-out-event';
+      assert.equal(ok(await receive({ schema_version: 1, protocol_revision: '1.3', type: 'message.new', event_id,
+        contact_id: 'ci-b', conversation_id: 'ci-ep-y', data: outbound })).status, 'created');
+      const { message_id: _id, crm_seller_id: _seller, ...preview } = outbound;
+      assert.deepEqual(await readRanked(), rows.map(r => r.contact_id === 'ci-b' ? { ...r, last_message: preview } : r));
+    });
+    await t.test('S3d: grouping preserves legacy rows and exposes real aliases without choosing among competing contexts', async () => {
+      assert.equal(findContact(await rowsFor(), 'ci-handoff').context, null);
+      const handoff = episode => ({ schema_version: 1, protocol_revision: '1.3', event_id: `ci-h-${episode}`, type: 'handoff.created',
+        contact_id: 'ci-handoff', conversation_id: episode, data: { handoff_id: `handoff-${episode}`, kind: 'commercial', area: 'sales',
+          reason: 'human_requested', priority: 'alta', description: 'Needs a seller', crm_seller_id: seller2, phone: '+56912341237' } });
+      assert.equal(ok(await receive(handoff('ci-ep-h'))).routing_status, 'routed');
+      const single = findContact(await rowsFor(), 'ci-handoff');
+      assert.deepEqual(single.context, { conversation_id: 'ci-ep-h', opportunity_id: null });
+      assert.equal(ok(await receive(handoff('ci-ep-h2'))).routing_status, 'routed');
+      const rows = await rowsFor();
+      const ids = rows.filter(r => r.kind === 'contact').map(r => r.contact_id);
+      assert.equal(new Set(ids).size, ids.length);
+      const mappedEpisodes = new Set(rows.flatMap(r => r.episode_ids ?? []));
+      const old = ok(await call('SELECT whatsapp_conversations();'));
+      assert.deepEqual(rows.filter(r => r.kind === 'legacy').map(r => r.legacy), old.filter(r => !mappedEpisodes.has(r.conversation_id)));
+      const grouped = findContact(rows, 'ci-handoff');
+      assert.deepEqual(grouped.episode_ids, ['ci-ep-h', 'ci-ep-h2']);
+      assert.equal(grouped.context, null);
+      assert.deepEqual(grouped.handoffs, grouped.episode_ids.map(id => ({ conversation_id: id, opportunity_id: null,
+        handoff_id: `handoff-${id}`, state: 'notified' })));
+      const cross = findContact(rows, 'co-cross-episode');
+      assert.equal(cross.context, null);
+      assert.deepEqual(cross.episode_ids, ['co-cross-episode-1', 'co-cross-episode-2', 'co-cross-episode-3', 'co-cross-episode-4', 'co-cross-episode-5']);
+      assert.deepEqual(cross.contexts.map(r => [r.conversation_id, r.opportunity_id]),
+        old.filter(r => cross.episode_ids.includes(r.conversation_id)).map(r => [r.conversation_id, r.opportunity_id]).sort());
+      assert.equal(cross.opportunity_link.can_create, false);
+      const bare = findContact(rows, 'ci-upsert');
+      assert.deepEqual([bare.kind, bare.contact_name, bare.phone, bare.state, bare.stage, bare.episode_ids, bare.contexts, bare.context, bare.last_message, bare.opportunity_link],
+        ['contact', 'Solo contacto', '+56912341234', null, null, [], [], null, null, { can_create: false }]);
+      const stateOnly = findContact(rows, 'ci-ready');
+      assert.deepEqual([stateOnly.contexts, stateOnly.episode_ids, stateOnly.opportunity_link], [[], ['ci-ep-a'], { can_create: true }]);
+      const held = findContact(rows, 'cc-main');
+      assert.deepEqual([held.state, held.owner, held.holder_name], ['qualifying', 'human', 'Seller 2']);
+      assert.equal(findContact(rows, 'ci-held').owner, 'bot', 'display state does not confer ownership');
+      const late = findContact(rows, 'co-new');
+      assert.deepEqual(late.handoffs, [{ conversation_id: 'co-episode-new', opportunity_id: created.opportunity_id,
+        handoff_id: 'co-late-old-handoff', state: 'notified' }]);
+      assert.equal(late.context, null, 'the old handoff cannot silently inherit the current sale');
+    });
+    await t.test('S3d: history isolates mapped episodes, preserves legacy messages and interleaves closed leads', async () => {
+      const closed = ok(await call(history('wa-t-contact-4')));
+      const won = { kind: 'closed_lead', conversation_id: 'wa-t-conv-4', lead_id: 'c13-lead-3', outcome: 'won',
+        title: 'Ventana', requirement: 'Ventana 1x1' };
+      const lost = { kind: 'closed_lead', conversation_id: 'ci-ep-history', lead_id: 'ci-closed-lead', outcome: 'lost',
+        title: 'Lost', requirement: 'Closed requirement' };
+      const second = { kind: 'message', conversation_id: 'ci-ep-history', message_id: 'ci-msg-second', direction: 'inbound',
+        sender: 'customer', text: 'ci-msg-second', sent_at: '2026-10-17T12:00:00Z', crm_seller_id: null, seller_name: null };
+      const first = { ...second, conversation_id: 'wa-t-conv-4', message_id: 'c13-m-2', text: 'Hola', sent_at: '2026-10-01T12:00:00Z' };
+      assert.deepEqual(closed.map(({ closed_at, ...entry }) => closed_at ? { ...entry, closed_at: new Date(closed_at).toISOString() } : entry),
+        [first, { ...won, closed_at: '2026-10-15T10:00:00.000Z' }, second, { ...lost, closed_at: '2026-10-18T10:00:00.000Z' }]);
+      const one = findContact(await rowsFor(), 'wa-t-contact-1');
+      const actual = ok(await call(history('wa-t-contact-1')));
+      assert.deepEqual(actual.map(entry => [entry.message_id, entry.seller_name]), [['ci-legacy-seller', 'Seller 2']]);
+      assert.deepEqual(actual.map(({ kind, conversation_id, ...entry }) => entry),
+        ok(await call(`SELECT whatsapp_opportunity_messages('${one.context.opportunity_id}');`)));
+      assert.deepEqual(ok(await call(history('wa-t-contact-4'), 'authenticated', 4)), closed);
+      assert.deepEqual(ok(await call(history('ci-upsert'))), []);
+      for (const sql of [history('co-legacy'), contactState('co-legacy')]) {
+        assert.deepEqual(await call(sql), { code: 0, stdout: '\n', stderr: '' });
+      }
+    });
+    await t.test('S3d: notice and contact ownership reads use existing safe role and retry scopes', async () => {
+      const pending = ok(await call(create('ci-ep-notice')));
+      assert.equal(ok(await linkedResult(pending, 503, { error: 'unavailable' })).status, 'retryable');
+      const takePending = ok(await call(take('ci-upsert')));
+      assert.equal(ok(await result(takePending, 0, 503)).status, 'retryable');
+      const before = fullSnapshot();
+      assert.equal(ok(await call(contactState('ci-upsert'))).last_command.status, 'retryable');
+      const held = async user => ok(await call(contactState('cc-main'), 'authenticated', user));
+      for (const [user, canRelease] of [[1, false], [2, true], [3, true], [4, false]]) {
+        const state = await held(user);
+        assert.deepEqual([state.owner, state.holder_name, state.ownership_version, state.can_take, state.can_release],
+          ['human', 'Seller 2', 11, false, canRelease]);
+      }
+      const linked = { can_create: false, notice: { status: 'retryable', http_status: 503, error_code: 'unavailable' } };
+      for (const user of [1, 2, 3, 4, '71000000-0000-4000-8000-000000000004']) {
+        const rows = await rowsFor(user);
+        const row = findContact(rows, 'ci-notice');
+        const allowed = [1, 2, 3].includes(user);
+        assert.deepEqual(row.context, { conversation_id: 'ci-ep-notice', opportunity_id: pending.opportunity_id });
+        assert.deepEqual(row.contexts[0].opportunity_link, allowed ? linked : undefined);
+        assert.deepEqual(row.opportunity_link, allowed ? { can_create: false } : undefined);
+        const state = ok(await call(contactState('ci-upsert'), 'authenticated', user));
+        assert.deepEqual([state.owner, state.can_take, state.can_release, state.last_command?.status, state.handoff, state.can_manage_handoff],
+          ['bot', allowed, false, allowed ? 'retryable' : undefined, null, false]);
+        const serialized = JSON.stringify([rows, state]);
+        assert.doesNotMatch(serialized, /"(?:event_id|body|content|last_response|bot_requirement)"\s*:/);
+        for (const prepared of [pending, takePending]) assert.ok(!serialized.includes(prepared.event_id));
+      }
+      for (const sql of [inbox, history('ci-upsert'), contactState('ci-upsert')]) {
+        for (const role of ['anon', 'service_role']) reject(await call(sql, role), `permission denied for function ${sql.split(/[ (]/)[1]}`);
+        for (const user of [5, 9]) reject(await call(sql, 'authenticated', user), 'forbidden');
+      }
+      assert.deepEqual(fullSnapshot(), before);
+      assert.deepEqual(ok(await call(take('ci-upsert'))), { ...takePending, reused: true });
+      const { code: _code, ...noticeIdentity } = pending;
+      assert.deepEqual(ok(await call(notice(pending.opportunity_id))), { ...noticeIdentity, reused: true });
+    });
     // T2a: concurrent initial calls share one immutable intent and one server event.
     // Resolve the opportunity outside the client role: lead links remain private.
     const sendOp = execFileSync('psql', [...args, '-At', '-c', "SELECT opportunity_id FROM whatsapp_lead_links WHERE conversation_id='chat-cmd'"], opts).trim();
