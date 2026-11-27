@@ -27,6 +27,14 @@ export function parseChatTarget(input: Record<string, unknown>): ChatTarget | nu
   return null;
 }
 
+/** Contact identity applies to chat actions and messages, not handoff closure. */
+export function parseChatActionTarget(input: Record<string, unknown>): ChatTarget | { contactId: string } | null {
+  const { contact_id: contactId, opportunity_id, conversation_id } = input;
+  if (contactId === undefined) return parseChatTarget(input);
+  return opportunity_id === undefined && conversation_id === undefined &&
+    typeof contactId === 'string' && CONVERSATION_ID.test(contactId) ? { contactId } : null;
+}
+
 /** 1.2d closure of a chat's open handoff: «Atender» (acknowledge) or «Cerrar contingencia» (resolve). */
 export type HandoffAction = 'acknowledge' | 'resolve';
 export const HANDOFF_EVENT_TYPES: Record<HandoffAction, 'handoff.acknowledged' | 'handoff.resolved'> = {

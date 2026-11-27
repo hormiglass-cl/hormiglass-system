@@ -91,6 +91,22 @@ test('route validates input, maps refused preparation and stays off without conf
   assert.equal((await post(valid)).status, 503);
 });
 
+test('S3b: message.send accepts one contact key and rejects ambiguous input before preparation', async () => {
+  configure();
+  const s = stubs({ rpc: () => ({ error: { code: 'P0001', message: 'ownership_conflict' } }) });
+  const fields = { client_message_id: cid, text: 'Hola' };
+  for (const keys of [{}, { contact_id: '' }, { contact_id: null }, { contact_id: 'x'.repeat(129) }, { contact_id: 'wa:1', opportunity_id: op }, { contact_id: 'wa:1', conversation_id: 'wa:2' }]) {
+    const response = await post({ ...fields, ...keys });
+    assert.equal(response.status, 400);
+    assert.equal(await response.text(), '{"error":"invalid_request"}');
+  }
+  const response = await post({ ...fields, contact_id: 'wa:1' });
+  assert.equal(response.status, 409);
+  assert.equal(await response.text(), '{"error":"ownership_conflict"}');
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_contact_message_send_prepare', args: { p_contact_id: 'wa:1', p_client_message_id: cid, p_text: 'Hola' } }]);
+  assert.deepEqual(s.fetches, []);
+});
+
 // 1.2d: without a linked opportunity the message is keyed by the bot's conversation_id.
 test('1.2d: sends by conversation through the conversation preparation and the same signed send', async () => {
   configure();

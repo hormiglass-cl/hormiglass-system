@@ -183,6 +183,79 @@ test('route reports result_unrecorded when the outcome cannot be stored', async 
 });
 
 // 1.2d: without a linked opportunity the chat is keyed by the bot's conversation_id.
+test('S3b: take/release accept one contact key and reject ambiguous requests without RPC or fetch', async () => {
+  configure();
+  const s = stubs({ rpc: () => ({ error: { code: 'P0001', message: 'ownership_conflict' } }) });
+  for (const action of ['take', 'release']) {
+    for (const fields of [{}, { contact_id: '' }, { contact_id: null }, { contact_id: 'a'.repeat(129) }, { contact_id: 'wa:1', opportunity_id: op }, { contact_id: 'wa:1', conversation_id: 'wa:2' }]) {
+      const response = await post({ ...fields, action });
+      assert.equal(response.status, 400);
+      assert.equal(await response.text(), '{"error":"invalid_request"}');
+    }
+    const response = await post({ contact_id: 'wa:1', action });
+    assert.equal(response.status, 409);
+    assert.equal(await response.text(), '{"error":"ownership_conflict"}');
+  }
+  assert.deepEqual(s.rpcCalls, ['take', 'release'].map(action => ({ name: 'whatsapp_contact_chat_command', args: { p_contact_id: 'wa:1', p_type: `chat.${action}` } })));
+  assert.deepEqual(s.fetches, []);
+});
+
+test('S3b: contact-keyed take sends the prepared bytes, records the bot conflict, and does not send a handoff action', async () => {
+  configure();
+  const contactBody = body.replace('"1.2"', '"1.3"').replace(`"crm_opportunity_id":"${op}"`, '"contact_id":"wa:1"');
+  const s = stubs({
+    rpc: () => ({ data: { event_id: 'crm-1', body: contactBody, contact_keyed: true } }),
+    bot: () => reply(409, { error: 'ownership_conflict' }),
+  });
+  const response = await post({ opportunity_id: op, action: 'take' });
+  assert.equal(response.status, 409);
+  assert.equal(await response.text(), '{"error":"ownership_conflict"}');
+  assert.equal(s.fetches.length, 2);
+  assert.equal(s.fetches[0].init.body, contactBody);
+  assert.equal(JSON.parse(s.fetches[1].init.body).p_http_status, 409);
+});
+
+test('S3b correction: a contact retry dispatches a stored alias acknowledgement by take event ID after the response', async () => {
+  configure();
+  const contactBody = body.replace('"1.2"', '"1.3"').replace(`"crm_opportunity_id":"${op}"`, '"contact_id":"wa:1"');
+  const ackBody = '{"type":"handoff.acknowledged","data":{"handoff_id":"handoff-original"}}';
+  const s = stubs({
+    rpc: name => ({ data: name === 'whatsapp_contact_chat_command'
+      ? { event_id: 'crm-1', body: contactBody, contact_keyed: true, auto_ack: true, reused: true }
+      : { event_id: 'crm-2', body: ackBody } }),
+    bot: init => reply(200, init.body === contactBody ? { result: 'applied', ownership_version: 3 } : { result: 'applied' }),
+  });
+  globalThis.__after = [];
+  const response = await post({ contact_id: 'wa:1', action: 'take' });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).status, 'applied');
+  assert.equal(s.fetches.length, 2, 'only take sent and recorded before response');
+  assert.equal(globalThis.__after.length, 1);
+  await globalThis.__after[0]();
+  assert.deepEqual(s.rpcCalls, [
+    { name: 'whatsapp_contact_chat_command', args: { p_contact_id: 'wa:1', p_type: 'chat.take' } },
+    { name: 'whatsapp_contact_take_acknowledgement', args: { p_take_event_id: 'crm-1' } },
+  ]);
+  assert.equal(s.fetches[2].init.body, ackBody);
+  assert.equal(JSON.parse(s.fetches[3].init.body).p_event_id, 'crm-2');
+});
+
+test('1.2d: release by either legacy key still sends and records the prepared release', async () => {
+  configure();
+  for (const [fields, name, args] of [
+    [{ opportunity_id: op }, 'whatsapp_chat_command', { p_opportunity_id: op }],
+    [{ conversation_id: 'wa:1' }, 'whatsapp_conversation_chat_command', { p_conversation_id: 'wa:1' }],
+  ]) {
+    const releaseBody = body.replace('chat.take', 'chat.release');
+    const s = stubs({ rpc: () => ({ data: { event_id: 'crm-1', body: releaseBody } }), bot: () => reply(200, { result: 'applied', ownership_version: 3 }) });
+    const response = await post({ ...fields, action: 'release' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(s.rpcCalls, [{ name, args: { ...args, p_type: 'chat.release' } }]);
+    assert.equal(s.fetches[0].init.body, releaseBody);
+    assert.equal(s.fetches.length, 2);
+  }
+});
+
 const conversationBody = '{"schema_version":1,"protocol_revision":"1.2","event_id":"crm-2","type":"chat.take","occurred_at":"2026-11-24T12:00:00Z","data":{"conversation_id":"wa-chat:1","crm_seller_id":"00000000-0000-4000-8000-000000000002","ownership_version":0}}';
 test('1.2d: route takes a conversation without an opportunity through the conversation RPC and the same outbox send', async () => {
   configure();
