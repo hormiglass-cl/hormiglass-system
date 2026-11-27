@@ -20,8 +20,12 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
     const contactMigration = 'supabase/migrations/20261127100000_whatsapp_contact_chat_commands.sql';
     execFileSync('psql', [...args, '-f', resolve(contactMigration)], opts);
     execFileSync('psql', [...args, '-f', resolve('supabase/tests/whatsapp_contact_chat_commands.sql')], opts);
+    // S3c: applied before the S3b checks below, so they also run against the amended contact RPCs.
+    execFileSync('psql', [...args, '-f', resolve('supabase/migrations/20261127120000_whatsapp_contact_opportunity_link.sql')], opts);
+    execFileSync('psql', [...args, '-f', resolve('supabase/tests/whatsapp_contact_opportunity_link.sql')], opts);
     const call = async (sql, role = 'authenticated', user = 2, rollback = false) => {
-      const auth = `SET LOCAL ROLE ${role}; SET LOCAL request.jwt.claim.sub='73100000-0000-4000-8000-00000000000${user}';`;
+      const authId = typeof user === 'number' ? `73100000-0000-4000-8000-00000000000${user}` : user;
+      const auth = `SET LOCAL ROLE ${role}; SET LOCAL request.jwt.claim.sub='${authId}';`;
       try {
         const query = ['-c', `${auth} ${sql}`];
         const { stdout, stderr } = await run('psql', [...args, '-v', 'VERBOSITY=terse', '-qAt',
@@ -174,6 +178,280 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
       const state = ok(await call(`SELECT whatsapp_chat_state('${id}');`, 'authenticated', 1));
       assert.deepEqual(state.handoff, { handoff_id: 'cc-fix-handoff-ack', state: 'acknowledged' });
       assert.equal(state.ownership_version, 9);
+    });
+    // S3c: «Crear oportunidad» from a contact's conversation, contact.opportunity_linked and its later bot events.
+    const q = sql => execFileSync('psql', [...args, '-qAt', '-c', sql], opts).trim();
+    const snapshot = () => q(`SELECT concat_ws(',',(SELECT count(*) FROM oportunidades),(SELECT count(*) FROM clientes),
+      (SELECT count(*) FROM whatsapp_crm_outbox),(SELECT count(*) FROM whatsapp_lead_links),(SELECT count(*) FROM whatsapp_contacts WHERE customer_id IS NOT NULL))`);
+    // Full rows, not just counts: status, bytes, timestamps and links must survive a refusal.
+    const fullSnapshot = () => JSON.parse(q(`SELECT jsonb_build_object(${[
+      'clientes', 'oportunidades', 'whatsapp_contacts', 'whatsapp_contact_conversations', 'whatsapp_lead_links',
+      'whatsapp_event_inbox', 'whatsapp_crm_outbox', 'whatsapp_handoffs', 'notificaciones',
+    ].map(table => `'${table}', (SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)), '[]'::jsonb) FROM ${table} r)`).join(',')})`));
+    const finishedStages = ['entregada', 'prod_finalizado', 'rev_entregado', 'rev_postventa'];
+    const create = (conversation, title = 'Ventanal living', modality = 'instalacion') =>
+      `SELECT whatsapp_contact_opportunity_create('${conversation}','${title}','Suministro','${modality}','2026-12-15');`;
+    const notice = id => `SELECT whatsapp_contact_opportunity_notice('${id}');`;
+    const linkedResult = (event, status, response) =>
+      call(`SELECT whatsapp_chat_command_result('${event.event_id}',${status},'${JSON.stringify(response)}',1);`, 'service_role');
+    const outboxStatus = id => q(`SELECT status FROM whatsapp_crm_outbox WHERE event_id='${id}'`);
+    const receive = (e, role = 'service_role') => call(`SELECT whatsapp_receive_event('${JSON.stringify(e)}',repeat(md5('${JSON.stringify(e)}'),2));`, role);
+    const seller2 = '73000000-0000-4000-8000-000000000002';
+    let created; let known;
+    await t.test('S3c: only active sellers and admins create; refusals change nothing', async () => {
+      const before = snapshot();
+      reject(await call(create('co-episode-new'), 'anon'), 'permission denied for function whatsapp_contact_opportunity_create');
+      for (const user of [4, 5]) reject(await call(create('co-episode-new'), 'authenticated', user), 'forbidden');
+      reject(await call(create('co-legacy')), 'contact_not_linked');
+      reject(await call(create('co-unknown')), 'contact_not_linked');
+      reject(await call(create('cc-episode-1')), 'opportunity_exists');
+      reject(await call(create('cc-episode-2')), 'opportunity_exists'); // the customer already has an open opportunity
+      reject(await call(create('co-episode-new', ' ')), 'invalid_title');
+      reject(await call(create('co-episode-new', 'X', 'otra')), 'invalid_modality');
+      assert.equal(snapshot(), before);
+    });
+    await t.test('S3c: creation is atomic: new customer, opportunity, link and exact outbox bytes', async () => {
+      const before = snapshot().split(',').map(Number);
+      created = ok(await call(create('co-episode-new')));
+      const { opportunity_id: id, code, event_id: eid, body, reused } = created;
+      assert.equal(code, `OP-WA-${id}`); assert.equal(reused, false);
+      const e = JSON.parse(body);
+      assert.match(e.occurred_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      assert.equal(body, `{"schema_version":1,"protocol_revision":"1.3","event_id":"${eid}","type":"contact.opportunity_linked","occurred_at":"${e.occurred_at}","data":{"contact_id":"co-new","crm_opportunity_id":"${id}","crm_seller_id":"${seller2}"}}`);
+      assert.deepEqual(JSON.parse(q(`SELECT row_to_json(x) FROM (SELECT o.titulo,o.tipo_venta,o.modalidad_requerimiento,o.fecha_limite,o.origen,o.asignado_a,o.estado_pipeline,
+        c.nombre,c.telefono,k.customer_id=c.id AS contact_customer,w.status,w.type,w.contact_id,w.opportunity_id,w.conversation_id,w.body=$b$${body}$b$ AS same_body
+        FROM oportunidades o JOIN clientes c ON c.id=o.cliente_id JOIN whatsapp_contacts k ON k.contact_id='co-new'
+        JOIN whatsapp_crm_outbox w ON w.event_id='${eid}' WHERE o.id='${id}') x`)), {
+        titulo: 'Ventanal living', tipo_venta: 'Suministro', modalidad_requerimiento: 'instalacion', fecha_limite: '2026-12-15', origen: 'WhatsApp',
+        asignado_a: seller2, estado_pipeline: 'nueva', nombre: 'Nueva Cliente', telefono: '+56966660001', contact_customer: true,
+        status: 'sending', type: 'contact.opportunity_linked', contact_id: 'co-new', opportunity_id: id, conversation_id: null, same_body: true });
+      assert.deepEqual(snapshot().split(',').map(Number), before.map((n, i) => n + [1, 1, 1, 1, 1][i]));
+      const row = ok(await call('SELECT whatsapp_conversations();')).find(r => r.conversation_id === 'co-episode-new');
+      assert.deepEqual([row.opportunity_id, row.code, row.title, row.contact_name], [id, code, 'Ventanal living', 'Nueva Cliente'], 'the list shows the opportunity');
+      assert.equal((await call(`SELECT whatsapp_lead_panel('${id}') IS NULL;`)).stdout, 't\n', 'no captured bot lead yet');
+      reject(await call(create('co-episode-new')), 'opportunity_exists');
+    });
+    await t.test('S3c: an existing customer is reused; the admin is the seller', async () => {
+      const clients = q('SELECT count(*) FROM clientes');
+      known = ok(await call(create('co-episode-known', 'Cierre terraza', 'solo_material'), 'authenticated', 3));
+      assert.equal(q(`SELECT cliente_id||' '||asignado_a||' '||modalidad_requerimiento FROM oportunidades WHERE id='${known.opportunity_id}'`),
+        '75000000-0000-4000-8000-000000000001 73000000-0000-4000-8000-000000000003 solo_material');
+      assert.equal(q('SELECT count(*) FROM clientes'), clients);
+      const row = ok(await call('SELECT whatsapp_conversations();')).find(r => r.conversation_id === 'co-episode-known');
+      assert.deepEqual([row.contact_name, row.phone], ['Cliente Conocido', '+56966660002']);
+      assert.equal(q("SELECT telefono FROM clientes WHERE id='75000000-0000-4000-8000-000000000001'"), '+56 9 6666 0002');
+    });
+    await t.test('S3c/S3c.3: result mapping, role-specific notice visibility, and contact-isolated resend', async () => {
+      reject(await call(notice(created.opportunity_id)), 'command_in_progress');
+      const mapped = async (status, response) => ok(await call(`SELECT whatsapp_chat_command_result('${known.event_id}',${status},'${JSON.stringify(response)}',1);`, 'service_role', 2, true));
+      assert.deepEqual([await mapped(409, { error: 'identity_conflict' }), await mapped(422, { error: 'unknown_contact' })].map(r => [r.type, r.status, r.http_status, r.error_code]),
+        [['contact.opportunity_linked', 'rejected', 409, 'identity_conflict'], ['contact.opportunity_linked', 'rejected', 422, 'unknown_contact']]);
+      assert.equal(ok(await linkedResult(known, 'NULL', {})).status, 'retryable');
+      assert.equal(ok(await linkedResult(created, 503, { error: 'unavailable' })).status, 'retryable');
+      assert.notEqual(created.event_id, known.event_id);
+      assert.notEqual(created.body, known.body);
+      assert.deepEqual([created, known].map(event => JSON.parse(event.body).data.contact_id), ['co-new', 'co-known']);
+      const taken = ok(await call(take('co-new')));
+      assert.equal(JSON.parse(taken.body).type, 'chat.take');
+      assert.equal(ok(await result(taken, 1)).ownership_version, 1);
+      assert.equal(outboxStatus(created.event_id), 'retryable', 'a contact command does not abandon the notice');
+      const state = ok(await call(`SELECT whatsapp_chat_state('${created.opportunity_id}');`));
+      assert.deepEqual([state.owner, state.last_command.type, state.last_command.status], ['human', 'chat.take', 'applied']);
+      const list = 'SELECT whatsapp_conversations();';
+      const contactRows = rows => [created, known].map(({ opportunity_id }) => rows.find(r => r.opportunity_id === opportunity_id));
+      const pendingLinks = [
+        { can_create: false, notice: { status: 'retryable', http_status: 503, error_code: 'unavailable' } },
+        { can_create: false, notice: { status: 'retryable', http_status: null, error_code: null } },
+      ];
+      const beforeRefusals = fullSnapshot();
+      let legacyRows;
+      for (const user of [1, 2, 3]) { // Another seller, the creator of A, and admin.
+        const rows = ok(await call(list, 'authenticated', user));
+        const projected = contactRows(rows);
+        assert.deepEqual(projected.map(r => r.opportunity_link), pendingLinks);
+        const serialized = JSON.stringify(rows);
+        assert.doesNotMatch(serialized, /"(?:event_id|body)"\s*:/);
+        for (const pending of [created, known]) {
+          assert.ok(!serialized.includes(pending.event_id));
+          assert.ok(!serialized.includes(JSON.stringify(pending.body)));
+        }
+        legacyRows = projected.map(({ opportunity_link: _link, ...row }) => row);
+      }
+      const finance = '71000000-0000-4000-8000-000000000004'; // Conversation identity fixture.
+      for (const user of [4, finance]) { // Active worker and finance retain the legacy list.
+        const rows = ok(await call(list, 'authenticated', user));
+        assert.deepEqual(contactRows(rows), legacyRows);
+        assert.ok(rows.every(row => !('opportunity_link' in row)));
+        reject(await call(notice(created.opportunity_id), 'authenticated', user), 'forbidden');
+        assert.deepEqual(fullSnapshot(), beforeRefusals);
+      }
+      for (const user of [5, 9]) { // Inactive and unmapped identities cannot read the list at all.
+        reject(await call(list, 'authenticated', user), 'forbidden');
+        reject(await call(notice(created.opportunity_id), 'authenticated', user), 'forbidden');
+        assert.deepEqual(fullSnapshot(), beforeRefusals);
+      }
+      for (const role of ['anon', 'service_role']) {
+        reject(await call(list, role), 'permission denied for function whatsapp_conversations');
+        reject(await call(notice(created.opportunity_id), role), 'permission denied for function whatsapp_contact_opportunity_notice');
+        assert.deepEqual(fullSnapshot(), beforeRefusals);
+      }
+      const preparedRetry = ({ opportunity_id, event_id, body }) => ({ opportunity_id, event_id, body, reused: true });
+      const knownOutbox = () => fullSnapshot().whatsapp_crm_outbox.find(row => row.event_id === known.event_id);
+      const otherBefore = knownOutbox();
+      assert.equal(otherBefore.status, 'retryable');
+      assert.deepEqual(ok(await call(notice(created.opportunity_id), 'authenticated', 1)), preparedRetry(created));
+      assert.equal(outboxStatus(created.event_id), 'sending');
+      assert.deepEqual(knownOutbox(), otherBefore, 'resending A does not write any field of B’s notice');
+      assert.deepEqual(contactRows(ok(await call(list)))[1].opportunity_link, pendingLinks[1]);
+      assert.deepEqual(ok(await call(notice(known.opportunity_id), 'authenticated', 3)), preparedRetry(known));
+      assert.equal(ok(await linkedResult(known, 200, { result: 'duplicate' })).status, 'applied');
+      assert.equal(ok(await linkedResult(created, 200, { result: 'applied' })).status, 'applied');
+      reject(await call(notice(created.opportunity_id)), 'nothing_to_resend');
+    });
+    await t.test('S3c: later bot lead.qualified/handoff.created with that crm_opportunity_id attach to it', async () => {
+      const opportunities = q('SELECT count(*) FROM oportunidades');
+      const lead = (eid, contact, conversation, data) => ({ schema_version: 1, protocol_revision: '1.3', event_id: eid, type: 'lead.qualified', contact_id: contact, conversation_id: conversation,
+        data: { lead_id: `co-lead-${contact}`, revision: 1, name: 'Bot name', rut: `co-bot-rut-${contact}`, title: 'Bot title', requirement: 'Glass', crm_seller_id: seller2, ...data } });
+      const attach = lead('co-lead-new-1', 'co-new', 'co-episode-new', { phone: '+56966660001', crm_opportunity_id: created.opportunity_id });
+      const customer = q(`SELECT cliente_id FROM oportunidades WHERE id='${created.opportunity_id}'`);
+      const expected = { event_id: attach.event_id, crm_customer_id: customer, crm_opportunity_id: created.opportunity_id, status: 'updated' };
+      assert.deepEqual(ok(await receive(attach)), expected);
+      assert.deepEqual(ok(await receive(attach)), { ...expected, status: 'duplicate' });
+      assert.equal(q(`SELECT titulo FROM oportunidades WHERE id='${created.opportunity_id}'`), 'Ventanal living', 'the seller\'s fields are kept');
+      const panel = ok(await call(`SELECT whatsapp_lead_panel('${created.opportunity_id}');`));
+      assert.equal(panel.lead_id, 'co-lead-co-new'); assert.equal(panel.revision, 1);
+      assert.ok(panel.corrections.some(c => c.field === 'titulo' && c.after === 'Bot title'), 'bot values wait for review');
+      const other = { ...lead('co-lead-new-2', 'co-new', 'co-episode-new', { phone: '+56966660001', crm_opportunity_id: '00000000-0000-4000-8000-0000000000aa' }) };
+      other.data.lead_id = 'co-lead-other';
+      reject(await receive(other), 'invalid_opportunity');
+      reject(await receive(lead('co-lead-new-3', 'co-new', 'co-episode-new', { phone: '+56966660001', revision: 2, crm_opportunity_id: known.opportunity_id })), 'identity_conflict');
+      reject(await receive(lead('co-lead-new-4', 'co-new', 'co-episode-new', { phone: '+56966660001', crm_opportunity_id: 'nope' })), 'invalid_event');
+      const plain = lead('co-lead-known-1', 'co-known', 'co-episode-known', { phone: '+56966660002' });
+      assert.equal(ok(await receive(plain)).crm_opportunity_id, known.opportunity_id, 'without the id, the conversation\'s CRM opportunity is used');
+      const handoff = { schema_version: 1, protocol_revision: '1.3', event_id: 'co-known-handoff', type: 'handoff.created', contact_id: 'co-known', conversation_id: 'co-episode-known',
+        data: { handoff_id: 'co-known-handoff', kind: 'commercial', area: 'sales', reason: 'human_requested', priority: 'alta', description: 'Back again', crm_opportunity_id: known.opportunity_id } };
+      assert.deepEqual(ok(await receive(handoff)), { event_id: 'co-known-handoff', external_handoff_id: 'co-known-handoff', crm_case_id: null,
+        crm_opportunity_id: known.opportunity_id, status: 'associated', routing_status: 'routed' });
+      assert.equal(q('SELECT count(*) FROM oportunidades'), opportunities, 'no new opportunity');
+    });
+    await t.test('S3c: a fresh Conversations read shows a persisted retry without disclosing the stored payload', async () => {
+      const pending = ok(await call(create('co-episode-retry')));
+      assert.equal(ok(await linkedResult(pending, 503, { error: 'unavailable' })).status, 'retryable');
+      const list = () => call('SELECT whatsapp_conversations();');
+      const fresh = () => list().then(ok).then(rows => rows.find(row => row.opportunity_id === pending.opportunity_id));
+      const row = await fresh();
+      assert.equal(row.opportunity_link?.can_create, false);
+      assert.deepEqual(row.opportunity_link?.notice, { status: 'retryable', http_status: 503, error_code: 'unavailable' });
+      assert.ok(!JSON.stringify(row).includes(pending.event_id));
+      const worker = ok(await call('SELECT whatsapp_conversations();', 'authenticated', 4)).find(r => r.opportunity_id === pending.opportunity_id);
+      const { opportunity_link: _link, ...legacyShape } = row;
+      assert.deepEqual(worker, legacyShape, 'non-sellers retain the prior shape');
+      assert.ok(!('opportunity_link' in ok(await list()).find(r => r.conversation_id === 'co-legacy')), 'legacy rows retain the prior shape');
+      reject(await call('SELECT whatsapp_conversations();', 'anon'), 'permission denied for function whatsapp_conversations');
+      const before = await fresh();
+      reject(await call(notice(pending.opportunity_id), 'authenticated', 4), 'forbidden');
+      assert.deepEqual(await fresh(), before);
+      assert.deepEqual(ok(await call(notice(pending.opportunity_id))), { opportunity_id: pending.opportunity_id, event_id: pending.event_id, body: pending.body, reused: true });
+      assert.equal(ok(await linkedResult(pending, 200, { result: 'duplicate' })).status, 'applied');
+      assert.deepEqual((await fresh()).opportunity_link.notice, { status: 'applied', http_status: 200, error_code: null });
+    });
+    await t.test('S3c.2: all four finished stages permit another sale on the same episode without retargeting late events', async () => {
+      const conversation = 'co-episode-new';
+      const alternative = { schema_version: 1, protocol_revision: '1.3', event_id: 'co-new-alt', type: 'contact.state', contact_id: 'co-new',
+        data: { state_version: 1, state: 'qualifying', conversation_id: 'co-episode-alt', changed_at: '2026-11-27T12:00:00Z' } };
+      ok(await receive(alternative));
+      const rows = async () => ok(await call('SELECT whatsapp_conversations();')).filter(row => row.conversation_id === conversation);
+      const customer = q(`SELECT cliente_id FROM oportunidades WHERE id='${created.opportunity_id}'`);
+      let current = created;
+      let firstReplacement;
+      for (const stage of finishedStages) {
+        const before = { stored: fullSnapshot(), rows: await rows() };
+        reject(await call(create('co-episode-alt')), 'opportunity_exists');
+        assert.deepEqual({ stored: fullSnapshot(), rows: await rows() }, before, `blocked across episodes before ${stage}`);
+        q(`UPDATE oportunidades SET estado_pipeline='${stage}' WHERE id='${current.opportunity_id}'`);
+        assert.equal((await rows())[0].opportunity_link.can_create, true);
+        const next = ok(await call(create(conversation, `Nueva después de ${stage}`)));
+        assert.deepEqual((await rows()).map(row => row.opportunity_id), [next.opportunity_id]);
+        assert.equal(JSON.parse(next.body).data.crm_opportunity_id, next.opportunity_id);
+        if (!firstReplacement) {
+          firstReplacement = next;
+          assert.equal(ok(await linkedResult(next, 503, { error: 'unavailable' })).status, 'retryable');
+        }
+        current = next;
+      }
+      const late = { schema_version: 1, protocol_revision: '1.3', event_id: 'co-late-old-lead', type: 'lead.qualified', contact_id: 'co-new', conversation_id: conversation,
+        data: { lead_id: 'co-lead-co-new', revision: 2, name: 'Bot name', title: 'Old correction', requirement: 'Glass', crm_seller_id: seller2,
+          phone: '+56966660001', crm_opportunity_id: created.opportunity_id } };
+      const opportunities = q('SELECT count(*) FROM oportunidades');
+      const oldResult = { event_id: late.event_id, crm_customer_id: customer, crm_opportunity_id: created.opportunity_id, status: 'updated' };
+      assert.deepEqual(ok(await receive(late)), oldResult);
+      assert.deepEqual(ok(await receive(late)), { ...oldResult, status: 'duplicate' });
+      const firstLead = { ...late, event_id: 'co-first-replacement-lead', data: { ...late.data, revision: 1,
+        lead_id: 'co-first-replacement-lead', crm_opportunity_id: firstReplacement.opportunity_id } };
+      assert.deepEqual(ok(await receive(firstLead)), { ...oldResult, event_id: firstLead.event_id, crm_opportunity_id: firstReplacement.opportunity_id });
+      q("UPDATE whatsapp_handoffs SET state='resolved' WHERE external_handoff_id='co-new-handoff'");
+      const handoff = { ...late, event_id: 'co-late-old-handoff', type: 'handoff.created', data: {
+        handoff_id: 'co-late-old-handoff', kind: 'commercial', area: 'sales', reason: 'human_requested', priority: 'alta', description: 'Old sale',
+        crm_opportunity_id: created.opportunity_id } };
+      assert.deepEqual(ok(await receive(handoff)), { event_id: handoff.event_id, external_handoff_id: handoff.data.handoff_id,
+        crm_case_id: null, crm_opportunity_id: created.opportunity_id, status: 'associated', routing_status: 'routed' });
+      assert.deepEqual((await rows()).map(row => row.opportunity_id), [current.opportunity_id]);
+      assert.equal(q('SELECT count(*) FROM oportunidades'), opportunities);
+      const manage = id => `SELECT whatsapp_handoff_command('${id}','handoff.acknowledged');`;
+      const beforeManage = snapshot();
+      reject(await call(manage(current.opportunity_id)), 'no_open_handoff');
+      assert.equal(snapshot(), beforeManage);
+      assert.equal(JSON.parse(ok(await call(manage(created.opportunity_id), 'authenticated', 2, true)).body).data.handoff_id, handoff.data.handoff_id);
+      assert.equal(ok(await call(`SELECT whatsapp_chat_state('${current.opportunity_id}');`)).handoff, null);
+      assert.equal(ok(await linkedResult(current, 503, { error: 'unavailable' })).status, 'retryable');
+      const beforeResend = await rows();
+      for (const old of [created, firstReplacement]) reject(await call(notice(old.opportunity_id)), 'nothing_to_resend');
+      assert.deepEqual(await rows(), beforeResend);
+      assert.deepEqual(ok(await call(notice(current.opportunity_id))), { opportunity_id: current.opportunity_id, event_id: current.event_id, body: current.body, reused: true });
+    });
+    await t.test('S3c.3: each finished stage permits a new sale in a different mapped conversation', async () => {
+      // A test-local contact keeps this chain independent of the same-episode and late-event cases.
+      const contact_id = 'co-cross-episode';
+      const base = { schema_version: 1, protocol_revision: '1.3', contact_id };
+      assert.deepEqual(ok(await receive({ ...base, event_id: `${contact_id}-upsert`, type: 'contact.upserted',
+        data: { revision: 1, phone: '+56966660005', name: 'Cross episode fixture' } })),
+      { event_id: `${contact_id}-upsert`, result: 'applied' });
+      const mapEpisode = async version => {
+        const conversation_id = `${contact_id}-${version}`;
+        const event_id = `${conversation_id}-state`;
+        assert.deepEqual(ok(await receive({ ...base, event_id, type: 'contact.state', data: {
+          state_version: version, state: 'qualifying', conversation_id, changed_at: '2026-11-27T12:00:00Z',
+        } })), { event_id, result: 'applied' });
+        return conversation_id;
+      };
+      const firstEpisode = await mapEpisode(1);
+      let current = ok(await call(create(firstEpisode)));
+      const customerFor = ({ opportunity_id }) => q(`SELECT cliente_id FROM oportunidades WHERE id='${opportunity_id}'`);
+      const customer = customerFor(current);
+      assert.ok(customer);
+      const expectedLinks = [[firstEpisode, current.opportunity_id]];
+      for (const [index, stage] of finishedStages.entries()) {
+        const episode = await mapEpisode(index + 2);
+        q(`UPDATE oportunidades SET estado_pipeline='${stage}' WHERE id='${current.opportunity_id}'`);
+        const counts = snapshot().split(',').map(Number);
+        const next = ok(await call(create(episode, `Otra conversación después de ${stage}`)));
+        assert.equal(next.reused, false, stage);
+        assert.notEqual(next.opportunity_id, current.opportunity_id, stage);
+        assert.equal(customerFor(next), customer, stage);
+        const envelope = JSON.parse(next.body);
+        assert.deepEqual([envelope.type, envelope.event_id, envelope.data], [
+          'contact.opportunity_linked', next.event_id, { contact_id, crm_opportunity_id: next.opportunity_id, crm_seller_id: seller2 },
+        ], stage);
+        const rows = ok(await call('SELECT whatsapp_conversations();'));
+        const nextRow = rows.find(r => r.conversation_id === episode);
+        assert.deepEqual(nextRow.opportunity_link, { can_create: false,
+          notice: { status: 'unrecorded', http_status: null, error_code: null } }, stage);
+        expectedLinks.push([episode, next.opportunity_id]);
+        assert.deepEqual(rows.filter(r => r.conversation_id.startsWith(`${contact_id}-`))
+          .map(r => [r.conversation_id, r.opportunity_id]).sort(), expectedLinks, stage);
+        assert.deepEqual(snapshot().split(',').map(Number), counts.map((n, i) => n + [1, 0, 1, 1, 0][i]), stage);
+        current = next;
+      }
     });
     // T2a: concurrent initial calls share one immutable intent and one server event.
     // Resolve the opportunity outside the client role: lead links remain private.
