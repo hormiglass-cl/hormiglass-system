@@ -49,6 +49,17 @@ export function handoffCommandRpc(target: ChatTarget, action: HandoffAction) {
     : { name: 'whatsapp_conversation_handoff_command', args: { p_conversation_id: target.conversationId, p_type: type } };
 }
 
+/** Explicit UI handoff request. Only this route adds the optional compare-and-prepare argument. */
+export function handoffRequestRpc(fields: Record<string, unknown>) {
+  const target = parseChatTarget(fields);
+  const { action, expected_handoff_id: expected } = fields;
+  if (!target || (action !== 'acknowledge' && action !== 'resolve')) return null;
+  const rpc = handoffCommandRpc(target, action);
+  if (expected === undefined) return rpc;
+  if (typeof expected !== 'string' || !CONVERSATION_ID.test(expected)) return null;
+  return { name: rpc.name, args: { ...rpc.args, p_expected_handoff_id: expected } };
+}
+
 // Off unless both values are valid; the outbound secret must differ from the inbound one.
 export function parseCrmEventsConfig(env: Record<string, string | undefined>): CrmEventsConfig | null {
   const raw = env.WHATSAPP_CRM_EVENTS_URL; const secret = env.WHATSAPP_CRM_EVENTS_SECRET;

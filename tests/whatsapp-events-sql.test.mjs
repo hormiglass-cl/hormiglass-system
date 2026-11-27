@@ -578,6 +578,70 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
       const { code: _code, ...noticeIdentity } = pending;
       assert.deepEqual(ok(await call(notice(pending.opportunity_id))), { ...noticeIdentity, reused: true });
     });
+    execFileSync('psql', [...args, '-f', resolve('supabase/migrations/20261127140000_whatsapp_guarded_handoff_commands.sql')], opts);
+    for (const linked of [false, true]) {
+      await t.test(`S3d.2: exact case guard for ${linked ? 'opportunity' : 'conversation'} alias`, async () => {
+        const contact_id = `guard-contact-${linked}`;
+        const conversation_id = `guard-episode-${linked}`;
+        const envelope = { schema_version: 1, protocol_revision: '1.3', contact_id, conversation_id };
+        const phone = linked ? '+56934892771' : '+56934892772';
+        const opportunityId = linked ? ok(await receive({ ...envelope, event_id: 'guard-lead', type: 'lead.qualified',
+          data: { lead_id: 'guard-lead', revision: 1, phone, rut: 'guard-rut', name: 'Guard fixture', title: 'Guard fixture', requirement: 'Glass', crm_seller_id: seller2 },
+        })).crm_opportunity_id : null;
+        const open = async id => {
+          const event = { ...envelope, event_id: id, type: 'handoff.created', data: { handoff_id: id, kind: 'commercial', area: 'sales',
+            reason: 'human_requested', priority: 'alta', description: 'Guard fixture',
+            ...(linked ? { crm_opportunity_id: opportunityId } : { crm_seller_id: seller2, phone }) } };
+          assert.equal(ok(await receive(event)).routing_status, 'routed');
+          const contact = findContact(await rowsFor(), contact_id);
+          assert.deepEqual(contact.handoffs, [{ conversation_id, opportunity_id: opportunityId, handoff_id: id, state: 'notified' }]);
+        };
+        const fn = linked ? 'whatsapp_handoff_command' : 'whatsapp_conversation_handoff_command';
+        const cmd = (type, id) => `SELECT ${fn}('${opportunityId ?? conversation_id}','handoff.${type}'${id === undefined ? '' : id === null ? ',NULL' : `,'${id}'`});`;
+        const ack = 'acknowledged', resolveCase = 'resolved';
+        const selected = `guard-selected-${linked}`, replacement = `guard-replacement-${linked}`;
+        const refuse = async (sql, error, role = 'authenticated', user = 2) => {
+          const before = fullSnapshot();
+          reject(await call(sql, role, user), error);
+          assert.deepEqual(fullSnapshot(), before, 'refusal changes no stored rows');
+        };
+        const verify = (prepared, type, id) => {
+          const event = JSON.parse(prepared.body);
+          assert.deepEqual(event, { schema_version: 1, protocol_revision: '1.2', event_id: prepared.event_id,
+            type: `handoff.${type}`, occurred_at: event.occurred_at, data: { handoff_id: id, crm_seller_id: seller2 } });
+          const row = fullSnapshot().whatsapp_crm_outbox.find(row => row.event_id === prepared.event_id);
+          assert.deepEqual([row.handoff_id, row.conversation_id, row.opportunity_id, row.status, row.body],
+            [id, conversation_id, opportunityId, 'sending', prepared.body]);
+        };
+        await open(selected);
+        await refuse(cmd(ack, selected), `permission denied for function ${fn}`, 'anon');
+        await refuse(cmd(resolveCase, selected), `permission denied for function ${fn}`, 'service_role');
+        await refuse(cmd(ack, selected), 'forbidden', 'authenticated', 1);
+        await refuse(cmd(resolveCase, selected), 'forbidden', 'authenticated', 4);
+        await refuse(cmd(ack, null), 'invalid_command');
+        const preparedAck = ok(await call(cmd(ack, selected)));
+        verify(preparedAck, ack, selected);
+        assert.equal(ok(await linkedResult(preparedAck, 503, {})).status, 'retryable');
+        const retried = ok(await call(cmd(ack, selected)));
+        assert.deepEqual(retried, { ...preparedAck, reused: true });
+        verify(retried, ack, selected);
+        assert.equal(ok(await linkedResult(retried, 200, { result: 'applied' })).status, 'applied');
+        const preparedResolve = ok(await call(cmd(resolveCase, selected)));
+        verify(preparedResolve, resolveCase, selected);
+        assert.equal(ok(await linkedResult(preparedResolve, 200, { result: 'applied' })).status, 'applied');
+        for (const action of [ack, resolveCase]) await refuse(cmd(action, selected), 'no_open_handoff');
+        await open(replacement);
+        for (const action of [ack, resolveCase]) await refuse(cmd(action, selected), 'handoff_changed');
+        // The absent-field command still targets the currently open case. An old click must
+        // neither claim its retryable row nor report the replacement's command as in progress.
+        const legacy = ok(await call(cmd(ack)));
+        verify(legacy, ack, replacement);
+        await refuse(cmd(ack, selected), 'handoff_changed');
+        assert.equal(ok(await linkedResult(legacy, 503, {})).status, 'retryable');
+        for (const action of [ack, resolveCase]) await refuse(cmd(action, selected), 'handoff_changed');
+        assert.deepEqual(ok(await call(cmd(ack, replacement))), { ...legacy, reused: true });
+      });
+    }
     // T2a: concurrent initial calls share one immutable intent and one server event.
     // Resolve the opportunity outside the client role: lead links remain private.
     const sendOp = execFileSync('psql', [...args, '-At', '-c', "SELECT opportunity_id FROM whatsapp_lead_links WHERE conversation_id='chat-cmd'"], opts).trim();

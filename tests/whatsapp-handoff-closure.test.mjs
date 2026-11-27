@@ -97,6 +97,51 @@ test('S3: each chat key and action calls its handoff RPC; refusals map to HTTP s
   }
 });
 
+const guardedRequests = [
+  [{ conversation_id: 'wa-chat', action: 'acknowledge' }, 'whatsapp_conversation_handoff_command', { p_conversation_id: 'wa-chat', p_type: 'handoff.acknowledged' }, 'crm-a'],
+  [{ opportunity_id: op, action: 'resolve' }, 'whatsapp_handoff_command', { p_opportunity_id: op, p_type: 'handoff.resolved' }, 'crm-r'],
+];
+
+test('S3d.2: an expected handoff must be a valid external ID; invalid values do not claim or send', async () => {
+  configure();
+  for (const expected_handoff_id of [null, 1, {}, '', 'wa case', 'wa-h1\n', 'a'.repeat(129)]) {
+    const s = stubs({ rpc: unexpected, bot: unexpected });
+    const response = await handoff({ ...guardedRequests[0][0], expected_handoff_id });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid_request' });
+    assert.deepEqual([s.rpcCalls, s.fetches], [[], []]);
+  }
+});
+
+test('S3d.2: the selected case is forwarded on either alias; only stored bytes are sent', async () => {
+  configure();
+  for (const [payload, name, args, event_id] of guardedRequests) {
+    const body = ackBody.replace('crm-a', event_id).replace('handoff.acknowledged', args.p_type);
+    const s = stubs({ rpc: () => ({ data: { event_id, body, reused: true }, error: null }), bot: () => reply(200, { event_id, result: 'applied' }) });
+    const response = await handoff({ ...payload, expected_handoff_id: 'wa-h1' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { event_id, type: args.p_type, status: 'applied', http_status: 200, error_code: null, holder_crm_seller_id: null, ownership_version: 1, owner: 'human' });
+    assert.deepEqual(s.rpcCalls, [{ name, args: { ...args, p_expected_handoff_id: 'wa-h1' } }]);
+    assert.deepEqual(s.botCalls().map(call => call.init.body), [body]);
+    assert.equal(s.fetches.length, 2, 'one bot dispatch and one result recording');
+  }
+});
+
+test('S3d.2: closed and replaced selections refuse without dispatch, result recording or fallback', async () => {
+  configure();
+  for (const [payload, name, args] of guardedRequests) {
+    for (const [error, status] of [['handoff_changed', 409], ['no_open_handoff', 404], ['forbidden', 403]]) {
+      const s = stubs({ rpc: () => ({ data: null, error: { code: 'P0001', message: error } }), bot: unexpected });
+      const response = await handoff({ ...payload, expected_handoff_id: 'wa-h1' });
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      assert.deepEqual(await response.json(), { error });
+      assert.deepEqual(s.rpcCalls, [{ name, args: { ...args, p_expected_handoff_id: 'wa-h1' } }]);
+      assert.deepEqual(s.fetches, []);
+    }
+  }
+});
+
 test('S3: «Atender» sends the stored bytes signed like chat.take and records the 200 with the service key', async () => {
   configure();
   const s = stubs({ rpc: () => ({ data: { event_id: 'crm-a', body: ackBody, reused: false }, error: null }), bot: () => reply(200, { event_id: 'crm-a', result: 'applied' }) });

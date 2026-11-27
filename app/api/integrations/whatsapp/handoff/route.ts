@@ -1,15 +1,17 @@
 import { createClient } from '../../../../../lib/supabase/server';
-import { handoffCommandRpc, parseChatTarget, sendCrmEvent } from '../../../../../lib/integrations/whatsapp/crm-sender';
+import { handoffRequestRpc, sendCrmEvent } from '../../../../../lib/integrations/whatsapp/crm-sender';
 import { crmCommandsConfig, recordCommandResult } from '../../../../../lib/integrations/whatsapp/server';
 
 // 1.2d: the routed seller (no opportunity) or the opportunity's assigned seller, or an admin, acknowledges
 // («Atender») or resolves («Cerrar contingencia») the chat's open handoff. Same outbox, signed bytes,
 // retries and result recording as chat.take; the handoff state changes only after the bot's 200.
+// A ficha sends expected_handoff_id with its opportunity_id or conversation_id. An open
+// replacement returns 409 handoff_changed; there is no fallback to the unguarded command.
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const refused: Record<string, number> = {
   forbidden: 403, chat_not_linked: 404, no_open_handoff: 404, invalid_command: 400,
-  already_acknowledged: 409, command_in_progress: 409,
+  already_acknowledged: 409, command_in_progress: 409, handoff_changed: 409,
 };
 const failure = (status: number, error: string) => Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
 
@@ -19,12 +21,10 @@ export async function POST(request: Request) {
   let input: unknown;
   try { input = await request.json(); } catch { return failure(400, 'invalid_request'); }
   const fields = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-  const target = parseChatTarget(fields);
-  const { action } = fields;
-  if (!target || (action !== 'acknowledge' && action !== 'resolve')) return failure(400, 'invalid_request');
+  const rpc = handoffRequestRpc(fields);
+  if (!rpc) return failure(400, 'invalid_request');
 
   const supabase = await createClient();
-  const rpc = handoffCommandRpc(target, action);
   const { data, error } = await supabase.rpc(rpc.name, rpc.args);
   if (error) {
     // 42501: no session (anon has no EXECUTE grant).
