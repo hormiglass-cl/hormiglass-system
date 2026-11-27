@@ -2,6 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { expect } from '@playwright/test';
+import { chromium } from 'playwright';
 import ts from 'typescript';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -37,6 +43,123 @@ const repository = createMockRepository(now);
 const render = (component, props) => renderToStaticMarkup(React.createElement(component, props));
 const text = html => html.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"');
 const attrsOf = (html, pattern) => (html.match(pattern) ?? [])[0] ?? '';
+
+test('S3c: the real customer card and create dialog, including a retry after reload', { timeout: 30000 }, async t => {
+  const require = createRequire(import.meta.url);
+  const root = path.resolve(import.meta.dirname, '..');
+  const scratch = await mkdtemp(path.join(tmpdir(), 'whatsapp-opportunity-ui-'));
+  let browser;
+  t.after(async () => { try { await browser?.close(); } finally { await rm(scratch, { recursive: true, force: true }); } });
+  // Same isolated webpack + Chromium infrastructure as the inbox tests. Stub only auth/transport.
+  const loader = path.join(scratch, 'loader.cjs');
+  await writeFile(loader, `const ts = require(${JSON.stringify(require.resolve('typescript'))});
+module.exports = function(source) {
+  if (this.resourcePath.endsWith('.module.css')) return 'export default {}';
+  return ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+};`);
+  const entry = path.join(scratch, 'entry.tsx');
+  await writeFile(entry, `import { createRoot } from 'react-dom/client';
+import { RealConversations } from ${JSON.stringify(path.join(root, 'components/whatsapp/RealConversations'))};
+export const createClient = () => ({
+  async rpc(name) {
+    if (name === 'whatsapp_conversations') return { data: await (await fetch('/fixture')).json(), error: null };
+    return { data: name.endsWith('_messages') ? [] : null, error: null };
+  },
+  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }),
+  channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel() {},
+});
+export const useAuth = () => ({ currentUser: { nombre: 'Vendedora', rol: 'user', activo: true }, hasPermission: () => true });
+createRoot(document.getElementById('inbox')).render(<RealConversations onDemo={() => {}} requested="wa-eligible" />);`);
+  const { webpack } = require('next/dist/compiled/webpack/webpack');
+  const compiler = webpack({ mode: 'development', devtool: false, entry, output: { path: scratch, filename: 'inbox.js' },
+    resolve: { extensions: ['.tsx', '.ts', '.js'], modules: [path.join(root, 'node_modules')], alias: {
+      [path.join(root, 'lib/supabase/client')]: entry, [path.join(root, 'lib/context/AuthContext')]: entry,
+    } }, module: { rules: [{ test: /\.tsx?$|\.module\.css$/, exclude: /node_modules/, use: loader }] },
+    plugins: [new webpack.DefinePlugin({ 'process.env': JSON.stringify({ NODE_ENV: 'development' }) })], cache: false,
+  });
+  await new Promise((resolve, reject) => compiler.run((error, stats) => compiler.close(() => {
+    if (error || stats.hasErrors()) reject(error ?? new Error(stats.toString({ all: false, errors: true })));
+    else resolve();
+  })));
+  const bundle = await readFile(path.join(scratch, 'inbox.js'));
+  const base = { opportunity_id: null, code: null, title: null, contact_name: 'Ana Elegible', conversation_id: 'wa-eligible',
+    phone: '+56966660002', assigned_name: null, lost: false, owner: 'bot', holder_name: null, last_message: null, handoff: null };
+  const op = '00000000-0000-4000-8000-000000000001';
+  const notice = (status, http_status, error_code = null) => ({ status, http_status, error_code });
+  const rows = [{ ...base, opportunity_link: { can_create: true, notice: null } },
+    { ...base, contact_name: 'Carla Legacy', conversation_id: 'wa-legacy' },
+    { ...base, opportunity_id: 'other', code: 'OP-22', contact_name: 'Elena Activa', conversation_id: 'wa-active', opportunity_link: { can_create: false, notice: null } }];
+  const posts = [], errors = [];
+  t.after(() => assert.deepEqual(errors, [], 'No browser runtime errors'));
+  let resendResult = 'nothing_to_resend';
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error' && !message.text().includes('409')) errors.push(message.text()); });
+  await page.route('**/*', async route => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/': return route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><main id="inbox"></main><script src="/inbox.js"></script>' });
+      case '/inbox.js': return route.fulfill({ contentType: 'text/javascript', body: bundle });
+      case '/fixture': return route.fulfill({ json: rows });
+      case '/api/integrations/whatsapp/contact-opportunity': {
+        const body = route.request().postDataJSON();
+        posts.push(body);
+        if (body.action === 'create') {
+          rows[0] = { ...rows[0], opportunity_id: op, code: 'OP-1', title: body.title, opportunity_link: { can_create: false, notice: notice('retryable', 503, 'unavailable') } };
+          return route.fulfill({ json: { opportunity_id: op, code: 'OP-1', notice: rows[0].opportunity_link.notice } });
+        }
+        if (resendResult === 'nothing_to_resend') return route.fulfill({ status: 409, json: { error: resendResult } });
+        rows[0].opportunity_link.notice = notice('applied', 200);
+        return route.fulfill({ json: { opportunity_id: op, notice: rows[0].opportunity_link.notice } });
+      }
+      default: return route.abort();
+    }
+  });
+  await page.goto('http://inbox.test/');
+  const check = expect.configure({ timeout: 3000 });
+  const card = page.getByRole('region', { name: 'Ficha del cliente' });
+  const create = card.getByRole('button', { name: 'Crear oportunidad' });
+  const openCard = () => check(card).toBeVisible(); // The wide inbox opens the card by default.
+  await openCard();
+  for (const name of ['Carla Legacy', 'Elena Activa']) {
+    await page.getByRole('button', { name: new RegExp(name) }).click();
+    await check(card.getByText(name)).toBeVisible();
+    await check(create).toHaveCount(0);
+  }
+  await page.getByRole('button', { name: /Ana Elegible/ }).click();
+  await check(card.getByText('Sin oportunidad en el CRM')).toBeVisible();
+  await create.click();
+  const dialog = page.getByRole('dialog', { name: 'Crear oportunidad' });
+  await check(dialog.getByText('Ana Elegible')).toBeVisible();
+  await check(dialog.getByText(base.phone)).toBeVisible();
+  await check(dialog.getByLabel('Tipo de venta')).toHaveValue('Instalación');
+  await check(dialog.getByLabel('Sólo material o instalación')).toHaveValue('instalacion');
+  await dialog.getByLabel('Título de la oportunidad').fill('Ventanal');
+  await dialog.getByLabel('Fecha límite de término del trabajo').fill('2026-12-15');
+  await dialog.getByRole('button', { name: 'Crear oportunidad' }).click();
+  await check(card.getByText('Ventanal')).toBeVisible();
+  await page.reload();
+  await openCard();
+  const retry = card.getByRole('button', { name: 'Reintentar aviso' });
+  await check(retry).toBeVisible();
+  await retry.click();
+  await check(card.getByText('No hay un aviso pendiente para reenviar.', { exact: false })).toBeVisible();
+  await check(card.getByText('El asistente fue avisado.', { exact: false })).toHaveCount(0);
+  resendResult = 'applied';
+  await retry.click();
+  await check(card.getByText('El asistente fue avisado.', { exact: false })).toBeVisible();
+  await check(retry).toHaveCount(0);
+  rows[0].opportunity_link.notice = notice('rejected', 409, 'identity_conflict');
+  await page.reload();
+  await openCard();
+  await check(card.getByText('el asistente rechazó el aviso (identity_conflict)', { exact: false })).toBeVisible();
+  await check(card.getByText('El asistente fue avisado.', { exact: false })).toHaveCount(0);
+  await check(retry).toHaveCount(0);
+  assert.deepEqual(posts, [
+    { action: 'create', conversation_id: 'wa-eligible', title: 'Ventanal', sale_type: 'Instalación', modality: 'instalacion', due_date: '2026-12-15' },
+    { action: 'resend', opportunity_id: op }, { action: 'resend', opportunity_id: op },
+  ]);
+});
 
 test('thread labels every author and keeps the file placeholder and delivery without a fake download', () => {
   const html = render(ChatThread, { messages: repository.get('demo-3').messages });

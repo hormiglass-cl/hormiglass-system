@@ -1,3 +1,5 @@
+import type { LinkNotice } from '../integrations/whatsapp/contact-opportunity';
+
 /** A conversation's open 1.2 contingency handoff, as the list and chat state RPCs expose it. */
 export type HandoffSummary = { handoff_id: string; state: 'notified' | 'acknowledged' };
 
@@ -24,6 +26,8 @@ export type ConversationSummary = {
   last_message: { text: string | null; sender: string; direction: string; sent_at: string } | null;
   /** The open contingency handoff (1.2d), or null. */
   handoff: HandoffSummary | null;
+  /** Present only for an authorized seller/admin viewing a mapped 1.3 conversation. */
+  opportunity_link?: { can_create: boolean; notice: LinkNotice | null };
 };
 
 /** The chat a view reads and acts on: its linked opportunity or, without one, the bot's conversation. */

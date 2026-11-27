@@ -189,6 +189,7 @@ export function RealConversations({ onDemo, requested = null }: { onDemo: () => 
         </div>
         <div id={detailsId} className={clsx('min-h-0 min-w-0 border-l border-line', !detailsOpen ? 'hidden' : viewingChat ? 'block' : 'hidden lg:block')}>
           {detailsOpen && <RealConversationDetails conversation={selected} supabase={supabase} canQuote={hasPermission(['user'])}
+            canCreateOpportunity={hasPermission(['user'])} onOpportunityCreated={() => setReloadKey((key) => key + 1)}
             titleId={`${detailsId}-title`} closeRef={closeRef} onClose={() => setDetails(false)} />}
         </div>
       </> : <div className="hidden place-items-center bg-accent-soft p-6 lg:grid"><EmptyState title="Selecciona una conversación" description="Lee el historial y responde al cliente desde aquí." /></div>}
