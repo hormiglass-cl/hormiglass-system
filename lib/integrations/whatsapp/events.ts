@@ -103,7 +103,10 @@ function validEvent13(v: Record<string, unknown>): boolean {
     : outcome !== undefined || closed_at !== undefined) return false;
   if (resolved_at !== undefined && (v.type !== 'handoff.created' || !historical || !timestamp(resolved_at))) return false;
   if (resolved_at !== undefined) return validHandoff(rest, true, false);
-  return validEvent({ schema_version: 1, protocol_revision: '1.2', event_id: v.event_id, conversation_id: v.conversation_id, type: v.type, data: rest });
+  // An open lead may name the opportunity the CRM created for this customer (contact.opportunity_linked).
+  if (v.type === 'lead.qualified' && Object.hasOwn(rest, 'crm_opportunity_id') && (closed || !uuid(rest.crm_opportunity_id))) return false;
+  const data = v.type === 'lead.qualified' ? withoutKeys(rest, ['crm_opportunity_id']) : rest;
+  return validEvent({ schema_version: 1, protocol_revision: '1.2', event_id: v.event_id, conversation_id: v.conversation_id, type: v.type, data });
 }
 export function validEvent(v: unknown): v is WhatsAppEvent {
   if (object(v) && v.protocol_revision === '1.3') return validEvent13(v);
