@@ -644,4 +644,186 @@ describe('grouped contact inbox', () => {
     await check(smallChat.getByRole('button', { name: 'Enviar', exact: true })).toBeInViewport();
     await check.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   });
+  test('S3d.2: the second notice and case act on exactly the chosen ficha; stale refusal stays visible', { timeout: 30000 }, async t => {
+    const open = await openInbox();
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 }, '', [
+      { pathname: '/api/integrations/whatsapp/handoff', text: 'Failed to load resource: the server responded with a status of 409 (Conflict)' },
+      { pathname: '/api/integrations/whatsapp/handoff', text: 'Failed to load resource: the server responded with a status of 404 (Not Found)' },
+    ]);
+    await check(row(ana)).toBeVisible();
+    await showContacts(page);
+    await check(row(groupedName)).toBeVisible();
+    await row(groupedName).click();
+    const requests = [];
+    await page.route('**/api/integrations/whatsapp/contact-opportunity', async route => {
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ json: { opportunity_id: 'sale-dos', notice: { status: 'retryable' } } });
+    });
+    await page.route('**/api/integrations/whatsapp/handoff', async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (body.action === 'acknowledge') {
+        await page.evaluate(() => {
+          const contact = window.inboxFixture.contactRows[0];
+          contact.handoffs[1].state = contact.contexts[1].handoff.state = 'acknowledged';
+        });
+        await route.fulfill({ json: { status: 'applied' } });
+      } else if (body.expected_handoff_id === 'case-dos') {
+        await page.evaluate(() => {
+          const contact = window.inboxFixture.contactRows[0];
+          contact.handoffs[1].handoff_id = contact.contexts[1].handoff.handoff_id = 'case-replacement';
+          contact.handoffs[1].state = contact.contexts[1].handoff.state = 'notified';
+        });
+        await route.fulfill({ status: 409, json: { error: 'handoff_changed' } });
+      } else {
+        await page.evaluate(() => {
+          const contact = window.inboxFixture.contactRows[0];
+          contact.handoffs.pop();
+          contact.contexts[1].handoff = null;
+        });
+        await route.fulfill({ status: 404, json: { error: 'no_open_handoff' } });
+      }
+    });
+    const secondSale = card.getByRole('region', { name: /Venta dos/ });
+    await check(card.getByRole('button', { name: 'Reintentar aviso' })).toHaveCount(2);
+    await secondSale.getByRole('button', { name: 'Reintentar aviso' }).click();
+    const secondCase = card.getByRole('region', { name: 'Caso case-dos' });
+    await check(card.getByRole('button', { name: 'Atender', exact: true })).toHaveCount(2);
+    await secondCase.getByRole('button', { name: 'Atender', exact: true }).click();
+    await check(card.getByRole('status').filter({ hasText: 'El asistente registró que atiendes la derivación.' })).toBeVisible();
+    await secondCase.getByRole('button', { name: 'Resolver', exact: true }).click();
+    await page.getByRole('dialog', { name: /case-dos/ }).getByRole('button', { name: 'Resolver', exact: true }).click();
+    await check(card.getByRole('alert')).toContainText('La derivación cambió. No se realizó la acción.');
+    const replacement = card.getByRole('region', { name: 'Caso case-replacement' });
+    await check(replacement).toBeVisible();
+    assert.equal(requests.length, 3, 'a refresh does not retry the selected or replacement case');
+    await replacement.getByRole('button', { name: 'Resolver', exact: true }).click();
+    await page.getByRole('dialog', { name: /case-replacement/ }).getByRole('button', { name: 'Resolver', exact: true }).click();
+    await check(card.getByRole('alert')).toContainText('La derivación ya no está abierta. No se realizó la acción.');
+    await check(replacement).toHaveCount(0);
+    await check(card.getByRole('region', { name: 'Caso case-uno' })).toBeVisible();
+    assert.deepEqual(requests, [{ action: 'resend', opportunity_id: 'sale-dos' },
+      { action: 'acknowledge', opportunity_id: 'sale-dos', expected_handoff_id: 'case-dos' },
+      { action: 'resolve', opportunity_id: 'sale-dos', expected_handoff_id: 'case-dos' },
+      { action: 'resolve', opportunity_id: 'sale-dos', expected_handoff_id: 'case-replacement' }]);
+    assert.deepEqual(posts, []);
+  });
+  test('S3d.2: creation needs a real episode and an explicit choice if there are two', { timeout: 30000 }, async t => {
+    const open = await openInbox();
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 });
+    await check(row(ana)).toBeVisible();
+    await showContacts(page);
+    await check(row('Solo ficha')).toBeVisible();
+    await row('Solo ficha').click();
+    const create = card.getByRole('button', { name: 'Crear oportunidad', exact: true });
+    await check(create).toHaveCount(0);
+    await page.evaluate(() => {
+      const contact = window.inboxFixture.contactRows.find(row => row.contact_id === 'upsert');
+      contact.episode_ids = ['choice-uno', 'choice-dos'];
+      contact.opportunity_link.can_create = true;
+      window.dispatchEvent(new Event('focus'));
+    });
+    const requests = [];
+    await page.route('**/api/integrations/whatsapp/contact-opportunity', async route => {
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ json: { opportunity_id: 'new-opportunity', notice: { status: 'applied' } } });
+    });
+    await check(create).toBeVisible();
+    await create.click();
+    const dialog = page.getByRole('dialog', { name: 'Crear oportunidad' });
+    const submit = dialog.getByRole('button', { name: 'Crear oportunidad', exact: true });
+    await check(dialog).toBeVisible();
+    await dialog.getByLabel('Título de la oportunidad').fill('Radier');
+    const episodes = dialog.getByLabel('Conversación de WhatsApp');
+    await check(episodes).toHaveValue('');
+    await check(submit).toBeDisabled();
+    assert.deepEqual(requests, []);
+    await episodes.selectOption('choice-dos');
+    await submit.click();
+    await check(dialog).toHaveCount(0);
+    assert.deepEqual(requests, [{ action: 'create', conversation_id: 'choice-dos', title: 'Radier', sale_type: 'Instalación', modality: 'instalacion', due_date: null }]);
+    assert.deepEqual(posts, []);
+  });
+  test('S3d.2: in-flight commands and feedback stay with their selected cases', { timeout: 30000 }, async t => {
+    const open = await openInbox();
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 }, '', [
+      { pathname: '/api/integrations/whatsapp/handoff', text: 'Failed to load resource: the server responded with a status of 409 (Conflict)' },
+    ]);
+    await showContacts(page);
+    await row(groupedName).click();
+    const first = card.getByRole('region', { name: 'Caso case-uno' });
+    const second = card.getByRole('region', { name: 'Caso case-dos' });
+    const attend = item => item.getByRole('button', { name: 'Atender', exact: true });
+    const resolve = item => item.getByRole('button', { name: 'Resolver', exact: true });
+    const section = card.getByRole('region', { name: 'Casos derivados' });
+    const requests = [];
+    const held = new Map();
+    await page.route('**/api/integrations/whatsapp/handoff', route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      held.set(body.expected_handoff_id, route);
+    });
+    const finish = async (id, response) => {
+      const route = held.get(id);
+      held.delete(id);
+      await route.fulfill(response);
+    };
+    const secondRequest = { action: 'acknowledge', opportunity_id: 'sale-dos', expected_handoff_id: 'case-dos' };
+    const firstRequest = { action: 'resolve', opportunity_id: 'sale-uno', expected_handoff_id: 'case-uno' };
+
+    await check(attend(second)).toBeEnabled();
+    await attend(second).evaluate(button => { button.click(); button.click(); });
+    await check(attend(second)).toBeDisabled();
+    await check(resolve(second)).toBeDisabled();
+    await check(resolve(first)).toBeEnabled();
+    await check.poll(() => requests).toEqual([secondRequest]);
+    await resolve(first).click();
+    await resolve(page.getByRole('dialog', { name: /case-uno/ })).click();
+    await check.poll(() => requests).toEqual([secondRequest, firstRequest]);
+    assert.equal(held.size, 2, 'both responses are still held');
+    await check(attend(first)).toBeDisabled();
+    await check(resolve(first)).toBeDisabled();
+
+    // A's rejection refreshes the cards while B's response is still held.
+    const reads = () => page.evaluate(() => window.inboxFixture.reads.filter(read => read === 'whatsapp_contact_inbox:').length);
+    const before = await reads();
+    await finish('case-uno', { json: { status: 'rejected' } });
+    await check(first.getByRole('alert')).toHaveText('El asistente rechazó el cambio de la derivación.');
+    await check.poll(reads).toBeGreaterThan(before);
+    await check(attend(first)).toBeEnabled();
+    await check(attend(second)).toBeDisabled();
+    await check(resolve(second)).toBeDisabled();
+    await check(second.getByRole('alert')).toHaveCount(0);
+    await attend(second).evaluate(button => button.click());
+    await resolve(second).evaluate(button => button.click());
+    await check(page.getByRole('dialog')).toHaveCount(0);
+    assert.deepEqual(requests, [secondRequest, firstRequest]);
+
+    await page.evaluate(() => {
+      const contact = window.inboxFixture.contactRows[0];
+      contact.handoffs[1].handoff_id = contact.contexts[1].handoff.handoff_id = 'case-replacement';
+    });
+    await finish('case-dos', { status: 409, json: { error: 'handoff_changed' } });
+    const replacement = card.getByRole('region', { name: 'Caso case-replacement' });
+    await check(section.getByText('Caso case-dos: La derivación cambió. No se realizó la acción.', { exact: true })).toBeVisible();
+    await check(second).toHaveCount(0);
+    await check(attend(replacement)).toBeEnabled();
+    await check(replacement.getByRole('alert')).toHaveCount(0);
+    await check(first.getByRole('alert')).toHaveText('El asistente rechazó el cambio de la derivación.');
+    assert.deepEqual(requests, [secondRequest, firstRequest], 'no automatic retry or replacement action');
+
+    await attend(first).click();
+    const thirdRequest = { ...firstRequest, action: 'acknowledge' };
+    await check.poll(() => requests).toEqual([secondRequest, firstRequest, thirdRequest]);
+    await row('Solo ficha').click();
+    await finish('case-uno', { json: { status: 'retryable' } });
+    await check(card.getByText('Solo ficha', { exact: true })).toBeVisible();
+    await check(section).toHaveCount(0);
+    await row(groupedName).click();
+    await check(attend(first)).toBeEnabled();
+    await check(section.getByRole('alert')).toHaveCount(0);
+    await check(section.getByRole('status')).toHaveCount(0);
+    assert.deepEqual(requests, [secondRequest, firstRequest, thirdRequest]);
+    assert.deepEqual(posts, []);
+  });
 });

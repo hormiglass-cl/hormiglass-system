@@ -1,9 +1,13 @@
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowUpRight, Receipt } from 'lucide-react';
 import type { createClient } from '../../lib/supabase/client';
-import type { ConversationSummary } from '../../lib/whatsapp/conversations';
+import { chatKeyOf, chatRequest, handoffLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
+import type { ContactCase, InboxContact } from '../../lib/whatsapp/contact-inbox';
+import { Button, CodeStamp, Dialog } from '../ui/crm';
 import { LinkNoticeStatus } from './CreateContactOpportunityDialog';
 import { RealConversationCapturedLead } from './RealConversationCapturedLead';
+import type { HandoffAction } from './HandoffControl';
 
 export const cardActionClass = 'flex min-h-11 items-center justify-center gap-1.5 rounded-control border px-3 py-2 text-center font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
 type Supabase = ReturnType<typeof createClient>;
@@ -26,5 +30,138 @@ export function OpportunityDetails({ conversation, supabase, canQuote, canRetry,
       </Link>}
     </div>
     <RealConversationCapturedLead key={id} supabase={supabase} opportunityId={id} />
+  </>;
+}
+
+type Feedback = { tone: 'alert' | 'status'; text: string };
+
+function feedback(body: Record<string, unknown> | null, ok: boolean, action: HandoffAction): Feedback {
+  if (ok && body?.status === 'applied') return { tone: 'status', text: action === 'resolve' ? 'El asistente cerró la contingencia.' : 'El asistente registró que atiendes la derivación.' };
+  if (ok && body?.status === 'retryable') return { tone: 'alert', text: 'El asistente no respondió. Puedes reintentar.' };
+  if (ok && body?.status === 'rejected') return { tone: 'alert', text: 'El asistente rechazó el cambio de la derivación.' };
+  switch (body?.error) {
+    case 'handoff_changed': return { tone: 'alert', text: 'La derivación cambió. No se realizó la acción.' };
+    case 'no_open_handoff': return { tone: 'alert', text: 'La derivación ya no está abierta. No se realizó la acción.' };
+    case 'already_acknowledged': return { tone: 'alert', text: 'La derivación ya fue atendida.' };
+    case 'forbidden': return { tone: 'alert', text: 'No tienes permiso para gestionar esta derivación.' };
+    case 'command_in_progress': return { tone: 'alert', text: 'Hay una solicitud en curso para esta derivación.' };
+    case 'result_unrecorded': return { tone: 'alert', text: 'No se pudo confirmar el resultado. Revisa el estado antes de reintentar.' };
+    case 'chat_commands_unavailable': return { tone: 'alert', text: 'La conexión con el asistente aún no está activa.' };
+    default: return { tone: 'alert', text: 'No se pudo confirmar la acción. Revisa el estado antes de reintentar.' };
+  }
+}
+
+type CaseCommand = 'pending' | Feedback;
+
+function CaseFeedback({ result, caseId }: { result: Feedback; caseId?: string }) {
+  return <p role={result.tone} className={`text-xs ${result.tone === 'alert' ? 'text-danger' : 'text-ink-muted'}`}>
+    {caseId && `Caso ${caseId}: `}{result.text}
+  </p>;
+}
+
+function CaseCard({ item, opportunity, supabase, command, onAction }: {
+  item: ContactCase; opportunity?: ConversationSummary; supabase: Supabase; command?: CaseCommand;
+  onAction: (item: ContactCase, action: HandoffAction) => void;
+}) {
+  const [allowed, setAllowed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const busy = command === 'pending';
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const { data, error } = item.opportunity_id
+          ? await supabase.rpc('whatsapp_chat_state', { p_opportunity_id: item.opportunity_id })
+          : await supabase.rpc('whatsapp_conversation_chat_state', { p_conversation_id: item.conversation_id });
+        if (active) setAllowed(!error && data?.can_manage_handoff === true && data.handoff?.handoff_id === item.handoff_id);
+      } catch {
+        if (active) setAllowed(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [item, supabase]);
+
+  return <section aria-label={`Caso ${item.handoff_id}`} className="space-y-2 border-t border-line-subtle px-4 py-3">
+    <h4 className="font-semibold">Caso {item.handoff_id}</h4>
+    <p className="t-caption">{opportunity?.code ?? item.opportunity_id ?? item.conversation_id} · {handoffLabel(item)}</p>
+    {allowed && <div className="flex flex-wrap gap-2">
+      {item.state === 'notified' && <Button size="sm" variant="primary" disabled={busy} onClick={() => onAction(item, 'acknowledge')}>Atender</Button>}
+      <Button size="sm" disabled={busy} onClick={() => setConfirming(true)}>Resolver</Button>
+    </div>}
+    {busy ? <p role="status" className="t-caption">Enviando al asistente…</p> : command && <CaseFeedback result={command} />}
+    <Dialog open={confirming} size="sm" title={`¿Resolver el caso ${item.handoff_id}?`} onClose={() => setConfirming(false)}
+      description="El asistente cerrará esta derivación. El historial del contacto seguirá disponible."
+      footer={<>
+        <Button onClick={() => setConfirming(false)}>Cancelar</Button>
+        <Button variant="primary" disabled={busy || !allowed} onClick={() => { setConfirming(false); onAction(item, 'resolve'); }}>Resolver</Button>
+      </>} />
+  </section>;
+}
+
+function ContactCases({ cases, opportunities, supabase, onRefresh }: {
+  cases: ContactCase[]; opportunities: ConversationSummary[]; supabase: Supabase; onRefresh: () => void;
+}) {
+  const [commands, setCommands] = useState(() => new Map<string, CaseCommand>());
+  const inFlight = useRef(new Set<string>());
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  async function run(item: ContactCase, action: HandoffAction) {
+    const id = item.handoff_id;
+    // Claim synchronously: two clicks can reach this handler before React disables the buttons.
+    if (inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    setCommands(current => new Map(current).set(id, 'pending'));
+    let result: Feedback;
+    try {
+      const response = await fetch('/api/integrations/whatsapp/handoff', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ ...chatRequest(chatKeyOf(item)), action, expected_handoff_id: item.handoff_id }),
+      });
+      const body = await response.json().catch(() => null) as Record<string, unknown> | null;
+      result = feedback(body, response.ok, action);
+    } catch {
+      result = feedback(null, false, action);
+    }
+    inFlight.current.delete(id);
+    if (!active.current) return;
+    setCommands(current => {
+      const next = new Map(current);
+      next.delete(id);
+      return next.set(id, result);
+    });
+    onRefresh();
+  }
+
+  // Keep the most recent completion for a removed case visible, labelled with its original ID.
+  // Still-open cases keep their own feedback, including while a different case is refreshed.
+  const removed = [...commands].reverse().find(([id, command]) => command !== 'pending' && !cases.some(item => item.handoff_id === id));
+  if (!cases.length && !removed) return null;
+  return <section aria-label="Casos derivados" className="pb-3">
+    <h3 className="t-section px-4 pb-2">Casos derivados</h3>
+    {removed && removed[1] !== 'pending' && <div className="px-4 pb-2"><CaseFeedback result={removed[1]} caseId={removed[0]} /></div>}
+    {cases.map(item => <CaseCard key={JSON.stringify([item.handoff_id, item.conversation_id, item.opportunity_id])}
+      item={item} opportunity={opportunities.find(sale => sale.opportunity_id === item.opportunity_id)} supabase={supabase}
+      command={commands.get(item.handoff_id)} onAction={run} />)}
+  </section>;
+}
+
+export function ContactConversationCards({ contact, single, supabase, canQuote, canManage, onRefresh }: {
+  contact: InboxContact; single?: ConversationSummary; supabase: Supabase; canQuote: boolean; canManage: boolean; onRefresh: () => void;
+}) {
+  const opportunities = contact.contexts.filter(item => item.opportunity_id !== null);
+  return <>
+    {!single && opportunities.length > 0 && <section aria-label="Oportunidades" className="pb-2">
+      <h3 className="t-section px-4 pb-2">Oportunidades</h3>
+      {opportunities.map(item => <section key={item.opportunity_id} aria-label={[item.code, item.title].filter(Boolean).join(' · ') || `Oportunidad ${item.opportunity_id}`}
+        className="border-t border-line-subtle pt-3">
+        <h4 className="space-x-2 px-4 pb-3 font-semibold">{item.code && <CodeStamp>{item.code}</CodeStamp>}<span>{item.title || item.opportunity_id}</span></h4>
+        <OpportunityDetails conversation={item} supabase={supabase} canQuote={canQuote} canRetry={canManage} onRefresh={onRefresh} />
+      </section>)}
+    </section>}
+    <ContactCases key={contact.contact_id} cases={contact.handoffs} opportunities={opportunities} supabase={supabase} onRefresh={onRefresh} />
   </>;
 }

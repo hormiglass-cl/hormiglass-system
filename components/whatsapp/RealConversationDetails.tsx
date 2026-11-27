@@ -6,7 +6,7 @@ import type { InboxContact } from '../../lib/whatsapp/contact-inbox';
 import { CodeStamp } from '../ui/crm';
 import { ContactAvatar } from './ChatPrimitives';
 import { CreateContactOpportunityDialog } from './CreateContactOpportunityDialog';
-import { cardActionClass, OpportunityDetails } from './ContactConversationCards';
+import { cardActionClass, ContactConversationCards, OpportunityDetails } from './ContactConversationCards';
 
 export function RealConversationDetails({ conversation, contact, supabase, canQuote, canCreateOpportunity, onOpportunityCreated, titleId, closeRef, onClose }: {
   conversation?: ConversationSummary;
@@ -64,6 +64,7 @@ export function RealConversationDetails({ conversation, contact, supabase, canQu
           onCreated={() => { setCreating(false); onOpportunityCreated(); }} />}
       </div>}
       {conversation && <OpportunityDetails conversation={conversation} supabase={supabase} canQuote={canQuote} canRetry={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
+      {contact && <ContactConversationCards contact={contact} single={conversation} supabase={supabase} canQuote={canQuote} canManage={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
     </div>
   </section>;
 }
