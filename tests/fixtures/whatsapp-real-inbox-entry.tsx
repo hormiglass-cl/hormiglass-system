@@ -47,17 +47,23 @@ export const fixture = {
   conversations, handoff, linkedHandoff, failList: false, demoOpened: false, role: 'user',
   leadPanels, leadReads: [] as string[], reads: [] as string[], holdLead: null as string | null,
   releaseLead: null as (() => void) | null,
+  contactRows: [] as Record<string, unknown>[], contactHistory: {} as Record<string, unknown>,
+  contactChat: { owner: 'bot', holder_name: null as string | null, can_take: true, can_release: false, last_command: null },
 };
 Object.assign(window, { inboxFixture: fixture });
 
 export const createClient = () => ({
-  async rpc(name: string, args?: { p_opportunity_id?: string; p_conversation_id?: string }) {
-    const row = fixture.conversations.find(item => args?.p_opportunity_id
+  async rpc(name: string, args?: { p_opportunity_id?: string; p_conversation_id?: string; p_contact_id?: string }) {
+    const contexts = fixture.contactRows.flatMap(contact => (contact.contexts as ConversationSummary[] | undefined) ?? []);
+    const row = [...fixture.conversations, ...contexts].find(item => args?.p_opportunity_id
       ? item.opportunity_id === args.p_opportunity_id
       : !item.opportunity_id && item.conversation_id === args?.p_conversation_id);
-    fixture.reads.push(`${name}:${args?.p_opportunity_id ?? args?.p_conversation_id ?? ''}`);
+    fixture.reads.push(`${name}:${args?.p_opportunity_id ?? args?.p_conversation_id ?? args?.p_contact_id ?? ''}`);
     switch (name) {
       case 'whatsapp_conversations': return { data: fixture.failList ? null : [...fixture.conversations], error: fixture.failList ? {} : null };
+      case 'whatsapp_contact_inbox': return { data: fixture.failList ? null : [...fixture.contactRows, ...fixture.conversations.map(legacy => ({ kind: 'legacy', legacy }))], error: fixture.failList ? {} : null };
+      case 'whatsapp_contact_history': return { data: fixture.contactHistory[args!.p_contact_id!] ?? null, error: null };
+      case 'whatsapp_contact_inbox_chat_state': return { data: fixture.contactChat, error: null };
       case 'whatsapp_conversation_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: true, can_release: false, last_command: null, handoff: row.handoff, can_manage_handoff: true }, error: null };
       case 'whatsapp_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: false, can_release: row.owner === 'human', last_command: null, handoff: row.handoff, can_manage_handoff: Boolean(row.handoff) }, error: null };
       case 'whatsapp_conversation_messages':
@@ -73,6 +79,10 @@ export const createClient = () => ({
       }
       default: throw new Error(`Unexpected RPC: ${name}`);
     }
+  },
+  from(table: string) {
+    if (table !== 'ajustes_sistema') throw new Error(`Unexpected table: ${table}`);
+    return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
   },
   channel() { return { on() { return this; }, subscribe() { return this; } }; },
   removeChannel() {},

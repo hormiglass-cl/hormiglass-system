@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -11,18 +11,20 @@ import { isolatedFrameCss } from './whatsapp-visual.mjs';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, '..');
+let disposeInbox;
+after(async () => { await disposeInbox?.(); });
 
 // Bundle just the inbox and use the same shell budget as the demo harness. No Next dev server or auth.
-async function serveInbox(t) {
+async function serveInbox() {
   const scratch = await mkdtemp(path.join(tmpdir(), 'whatsapp-real-inbox-'));
   let server, browser;
-  t.after(async () => {
+  disposeInbox = async () => {
     try { await browser?.close(); }
     finally {
       if (server?.listening) await new Promise(resolve => server.close(resolve));
       await rm(scratch, { recursive: true, force: true });
     }
-  });
+  };
   const loader = path.join(scratch, 'loader.cjs');
   await writeFile(loader, `const ts = require(${JSON.stringify(require.resolve('typescript'))});
 module.exports = function(source) { return ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText; };`);
@@ -75,7 +77,7 @@ module.exports = function(source) { return ts.transpileModule(source, { compiler
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ headless: true });
-  return async (test, viewport, hash = '') => {
+  return async (test, viewport, hash = '', expectedHttpErrors = []) => {
     const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
     const posts = [], unexpected = [], errors = [];
     test.after(async () => {
@@ -83,12 +85,18 @@ module.exports = function(source) { return ts.transpileModule(source, { compiler
       assert.deepEqual(unexpected, [], 'No non-fixture network requests');
       assert.deepEqual(errors, [], 'No frontend errors');
     });
-    await context.route('**/*', route => {
+    await context.route('**/*', async route => {
       const req = route.request();
       const url = new URL(req.url());
       if (url.origin === origin && req.method() === 'GET' && assets.has(url.pathname)) return route.continue();
       if (url.origin === origin && req.method() === 'POST' && ['/api/integrations/whatsapp/chat', '/api/integrations/whatsapp/messages'].includes(url.pathname)) {
-        posts.push([url.pathname, req.postDataJSON()]);
+        const body = req.postDataJSON();
+        posts.push([url.pathname, body]);
+        if (url.pathname.endsWith('/chat') && body.contact_id) await page.evaluate(action => {
+          const taken = action === 'take';
+          Object.assign(window.inboxFixture.contactChat, { owner: taken ? 'human' : 'bot',
+            holder_name: taken ? 'Vendedora de prueba' : null, can_take: !taken, can_release: taken });
+        }, body.action);
         return route.fulfill({ json: url.pathname.endsWith('/chat') ? { status: 'applied' } : { result: 'sent', message_id: 'fixture-sent' } });
       }
       unexpected.push(`${req.method()} ${req.url()}`);
@@ -96,7 +104,11 @@ module.exports = function(source) { return ts.transpileModule(source, { compiler
     });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('console', message => {
+      if (message.type() !== 'error') return;
+      const expected = expectedHttpErrors.find(({ text, pathname }) => message.text() === text && new URL(message.location().url, origin).pathname === pathname);
+      if (!expected) errors.push(message.text());
+    });
     await page.goto(`${origin}/${hash}`);
     const list = page.getByRole('region', { name: 'Chats', exact: true });
     const row = name => list.getByRole('button', { name: new RegExp(name) });
@@ -107,11 +119,41 @@ module.exports = function(source) { return ts.transpileModule(source, { compiler
   };
 }
 
+// Share the bundle and browser; each test still gets a fresh browser context.
+let inbox;
+const openInbox = () => inbox ??= serveInbox();
+
 const ana = 'Ana Ejemplo', bruno = 'Bruno Ejemplo';
 const check = expect.configure({ timeout: 2000 });
+const groupedName = 'Contacto agrupado';
+async function showContacts(page) {
+  await page.evaluate(() => {
+    const fixture = window.inboxFixture;
+    const cases = ['uno', 'dos'].map((id, index) => ({ ...fixture.conversations[index],
+      conversation_id: `group-${id}`, opportunity_id: `sale-${id}`, code: `OP-${index + 1}`, title: `Venta ${id}`,
+      handoff: { handoff_id: `case-${id}`, state: 'notified' },
+      opportunity_link: { can_create: false, notice: { status: 'retryable', http_status: 503, error_code: 'unavailable' } },
+    }));
+    const contact = (contact_id, contact_name, state, stage, extra = {}) => ({ kind: 'contact', contact_id, contact_name, state, stage,
+      progress: 30, phone: null, owner: 'bot', holder_name: null, last_message: null, last_inbound_at: null,
+      episode_ids: [], contexts: [], context: null, handoffs: [], opportunity_link: { can_create: false }, ...extra });
+    fixture.contactRows = [
+      contact('group', 'Contacto agrupado', 'ready_to_quote', 'line_items', { contexts: cases, episode_ids: cases.map(row => row.conversation_id),
+        handoffs: cases.map(({ conversation_id, opportunity_id, handoff }) => ({ conversation_id, opportunity_id, ...handoff })) }),
+      contact('upsert', 'Solo ficha', 'idle', 'future_stage'),
+    ];
+    fixture.contactHistory.group = [
+      { kind: 'message', conversation_id: 'group-uno', message_id: 'first-message', direction: 'inbound', sender: 'customer', text: 'Primer mensaje', sent_at: '2026-11-18T10:00:00Z' },
+      { kind: 'closed_lead', conversation_id: 'group-uno', lead_id: 'won', title: 'Venta cerrada', requirement: 'Radier', outcome: 'won', closed_at: '2026-11-18T11:00:00Z' },
+      { kind: 'closed_lead', conversation_id: 'group-dos', lead_id: 'lost', title: 'Venta desistida', requirement: 'Hormigón', outcome: 'lost', closed_at: '2026-11-18T12:00:00Z' },
+      { kind: 'message', conversation_id: 'group-dos', message_id: 'second-message', direction: 'inbound', sender: 'customer', text: 'Segundo mensaje', sent_at: '2026-11-18T13:00:00Z' },
+    ];
+    window.dispatchEvent(new Event('focus'));
+  });
+}
 
 test('real inbox parity with isolated RPCs and transport', { timeout: 30000 }, async t => {
-  const open = await serveInbox(t);
+  const open = await openInbox();
   await t.test('preserves list search, ownership filters, RPC order and existing chat behavior', async t => {
     const { page, posts, list, row, chat } = await open(t, { width: 1440, height: 900 });
     await check(row(ana)).toContainText('Asistente: ¿En qué te ayudo?');
@@ -538,5 +580,68 @@ test('real inbox parity with isolated RPCs and transport', { timeout: 30000 }, a
     assert.ok(center.x + center.width <= right.x, 'card replaces the list on medium desktop');
     await check.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(1200);
     assert.deepEqual(posts, []);
+  });
+});
+
+describe('grouped contact inbox', () => {
+  test('S3d/S3d.1: ordered contacts, alias selection, ordered history and a stable draft', { timeout: 30000 }, async t => {
+    const open = await openInbox();
+    const { page, list, row, chat, card, posts } = await open(t, { width: 1440, height: 900 }, '#conversacion=group-dos');
+    await check(row(ana)).toBeVisible();
+    await showContacts(page);
+    await check(list.getByRole('listitem')).toHaveCount(4);
+    await check(list.getByRole('listitem').first()).toContainText(groupedName);
+    await check(row(groupedName)).toContainText('Listo para cotizar');
+    await check(row('Solo ficha')).toContainText('Inactivo');
+    await check(row(groupedName)).toHaveAttribute('aria-pressed', 'true');
+    const thread = chat(groupedName);
+    await check(thread.locator('header')).toContainText('Productos solicitados');
+    const history = thread.getByRole('list', { name: 'Historial de WhatsApp' }).getByRole('listitem');
+    await check(history).toHaveText([/Primer mensaje/, /Ganada.*Venta cerrada.*Radier/s, /Perdida.*Venta desistida.*Hormigón/s, /Segundo mensaje/]);
+    await check(history.nth(1).locator('time')).toHaveAttribute('datetime', '2026-11-18T11:00:00.000Z');
+    const composer = thread.getByRole('textbox', { name: 'Mensaje de WhatsApp' });
+    await composer.fill('Borrador de contacto');
+    await page.evaluate(() => { window.inboxFixture.contactRows.reverse(); window.dispatchEvent(new Event('focus')); });
+    await check(list.getByRole('listitem').first()).toContainText('Solo ficha');
+    await check(row(groupedName)).toHaveAttribute('aria-pressed', 'true');
+    await check(composer).toHaveValue('Borrador de contacto');
+    await thread.getByRole('button', { name: 'Tomar chat' }).click();
+    await check(thread.getByText('El asistente confirmó el cambio.')).toBeVisible();
+    await thread.getByRole('button', { name: 'Liberar chat' }).click();
+    await thread.getByRole('button', { name: 'Enviar', exact: true }).click();
+    await check(thread.getByText('Borrador de contacto', { exact: true })).toBeVisible();
+    await page.evaluate(() => {
+      const fixture = window.inboxFixture;
+      const message = { kind: 'message', conversation_id: 'group-dos', message_id: 'new-inbound', sent_at: '2026-11-18T14:00:00Z' };
+      fixture.contactHistory.group.push({ ...message, direction: 'inbound', sender: 'customer', text: 'Nuevo mensaje entrante' });
+      fixture.contactHistory.upsert = [{ ...message, message_id: 'other-echo', conversation_id: 'other-episode', direction: 'outbound', sender: 'seller', text: 'Eco de otro contacto' }];
+      fixture.contactRows.find(row => row.contact_id === 'upsert').episode_ids = ['other-episode'];
+      window.dispatchEvent(new Event('focus'));
+    });
+    await check(thread.getByText('Nuevo mensaje entrante')).toBeVisible();
+    await check(thread.getByText('Borrador de contacto', { exact: true })).toHaveCount(1);
+    await page.evaluate(() => {
+      const fixture = window.inboxFixture;
+      fixture.contactHistory.group.push({ ...fixture.contactHistory.group.at(-1), message_id: 'fixture-sent', conversation_id: 'group-uno', direction: 'outbound', sender: 'seller', text: 'Borrador de contacto', seller_name: 'Eco del CRM' });
+      window.dispatchEvent(new Event('focus'));
+    });
+    await check(thread.getByText('Eco del CRM')).toBeVisible();
+    await check(thread.getByText('Borrador de contacto', { exact: true })).toHaveCount(1);
+    assert.deepEqual(posts, [
+      ['/api/integrations/whatsapp/chat', { contact_id: 'group', action: 'take' }],
+      ['/api/integrations/whatsapp/chat', { contact_id: 'group', action: 'release' }],
+      ['/api/integrations/whatsapp/messages', { contact_id: 'group', client_message_id: posts[2][1].client_message_id, text: 'Borrador de contacto' }],
+    ]);
+    await row('Solo ficha').click();
+    await check(chat('Solo ficha').getByText('Eco de otro contacto')).toBeVisible();
+    await check(chat('Solo ficha').getByText('Borrador de contacto', { exact: true })).toHaveCount(0);
+    await page.evaluate(() => { delete window.inboxFixture.contactHistory.upsert; window.dispatchEvent(new Event('focus')); });
+    await check(chat('Solo ficha').locator('header')).toContainText('future_stage');
+    await check(chat('Solo ficha').getByText('No se encontró el historial de este contacto.')).toBeVisible();
+    await check(card.getByRole('button', { name: 'Crear oportunidad' })).toHaveCount(0);
+    await page.setViewportSize({ width: 320, height: 560 });
+    const smallChat = chat('Solo ficha');
+    await check(smallChat.getByRole('button', { name: 'Enviar', exact: true })).toBeInViewport();
+    await check.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   });
 });

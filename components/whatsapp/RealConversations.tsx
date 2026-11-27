@@ -6,7 +6,8 @@ import { ArrowLeft, Search, Sparkles, UserRound } from 'lucide-react';
 import { createClient } from '../../lib/supabase/client';
 import { useAuth } from '../../lib/context/AuthContext';
 import { watchChatState } from '../../lib/whatsapp/chat-refresh';
-import { attendedBy, chatKeyOf, contactLabel, conversationFilters, filterConversations, previewPrefix, type ConversationFilter, type ConversationSummary } from '../../lib/whatsapp/conversations';
+import { attendedBy, chatKeyOf, contactLabel, conversationFilters, previewPrefix, type ConversationFilter } from '../../lib/whatsapp/conversations';
+import { contactStateLabel, filterInbox, inboxKey, matchesEpisode, singleContext, type InboxRow } from '../../lib/whatsapp/contact-inbox';
 import { formatListTimestamp } from '../../lib/whatsapp/format';
 import { Button, CodeStamp, EmptyState } from '../ui/crm';
 import { ContactAvatar } from './ChatPrimitives';
@@ -17,13 +18,15 @@ import styles from './Scrollbars.module.css';
 
 const THREE_PANES_MIN_WIDTH = 1120;
 
-function Row({ row, selected, now, onSelect }: { row: ConversationSummary; selected: boolean; now: number; onSelect: (id: string, trigger: HTMLButtonElement) => void }) {
+function Row({ entry, selected, now, onSelect }: { entry: InboxRow; selected: boolean; now: number; onSelect: (id: string, trigger: HTMLButtonElement) => void }) {
+  const row = entry.kind === 'contact' ? entry : entry.legacy;
+  const code = singleContext(entry)?.code;
   const last = row.last_message;
   const at = last ? Date.parse(last.sent_at) : NaN;
   const human = row.owner === 'human';
   const OwnerIcon = human ? UserRound : Sparkles;
   const name = contactLabel(row);
-  return <li><button type="button" aria-pressed={selected} onClick={(event) => onSelect(row.conversation_id, event.currentTarget)}
+  return <li><button type="button" aria-pressed={selected} onClick={(event) => onSelect(inboxKey(entry), event.currentTarget)}
     className={clsx('flex min-h-[72px] w-full cursor-pointer items-center gap-3 border-l px-4 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
       selected ? 'border-accent bg-accent-soft' : 'border-transparent bg-surface hover:bg-surface-muted')}>
     <span className={clsx('relative flex shrink-0 rounded-full ring-[1.5px] ring-offset-2 ring-offset-transparent', human ? 'ring-success-line' : 'ring-info-line')}>
@@ -37,7 +40,8 @@ function Row({ row, selected, now, onSelect }: { row: ConversationSummary; selec
       </span>
       <span className="t-caption block truncate">{last ? <>{previewPrefix(row)}{last.text || 'Mensaje sin texto'}</> : 'Sin mensajes todavía'}</span>
       <span className="mt-0.5 flex items-center gap-2">
-        {row.code && <CodeStamp>{row.code}</CodeStamp>}
+        {code && <CodeStamp>{code}</CodeStamp>}
+        {entry.kind === 'contact' && entry.state && <span className="t-micro truncate text-ink" title={contactStateLabel(entry.state)}>{contactStateLabel(entry.state)}</span>}
         <span className={clsx('t-micro truncate', human ? 'text-success' : 'text-info')}>{attendedBy(row)}</span>
       </span>
     </span>
@@ -45,14 +49,13 @@ function Row({ row, selected, now, onSelect }: { row: ConversationSummary; selec
 }
 
 /**
- * Conversations the bot has handed off, read from the checked RPC; the chat is the opportunity's real chat,
- * or the conversation's own chat when there is no opportunity. `requested` selects a conversation by its
- * conversation ID (the `?conversacion=` link of a seller notification) once it is listed.
+ * Contact-keyed inbox in RPC order, followed by unmapped legacy conversations.
+ * A notification's episode alias opens its contact chat, not an arbitrary opportunity or case.
  */
 export function RealConversations({ onDemo, requested = null }: { onDemo: () => void; requested?: string | null }) {
   const supabase = useMemo(() => createClient(), []);
   const { currentUser, hasPermission } = useAuth();
-  const [rows, setRows] = useState<ConversationSummary[] | undefined>(undefined);
+  const [rows, setRows] = useState<InboxRow[] | undefined>(undefined);
   const [error, setError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -95,7 +98,7 @@ export function RealConversations({ onDemo, requested = null }: { onDemo: () => 
   useEffect(() => {
     let active = true;
     void (async () => {
-      const { data, error: failure } = await supabase.rpc('whatsapp_conversations');
+      const { data, error: failure } = await supabase.rpc('whatsapp_contact_inbox');
       if (!active) return;
       if (failure) {
         // Keep the last list on a failed refresh.
@@ -104,14 +107,17 @@ export function RealConversations({ onDemo, requested = null }: { onDemo: () => 
         return;
       }
       setError('');
-      setRows((data as ConversationSummary[] | null) ?? []);
+      setRows((data as InboxRow[] | null) ?? []);
       setNow(Date.now());
     })();
     return () => { active = false; };
   }, [supabase, reloadKey]);
 
-  const shown = filterConversations(rows ?? [], search, filter);
-  const selected = rows?.find((row) => row.conversation_id === selectedId);
+  const shown = filterInbox(rows ?? [], search, filter);
+  const selected = rows?.find(row => inboxKey(row) === selectedId);
+  const context = selected && singleContext(selected);
+  const contact = selected?.kind === 'contact' ? selected : undefined;
+  const identity = contact ?? context;
   const viewingChat = mobileChat && !!selected;
   const detailsOpen = !!selected && (detailsChoice ?? wide);
   const listBesideChat = wide || !detailsOpen;
@@ -121,10 +127,12 @@ export function RealConversations({ onDemo, requested = null }: { onDemo: () => 
 
   // Open the requested conversation once it is listed; a later link opens its own conversation.
   useEffect(() => {
-    if (!requested || opened.current === requested || !rows?.some((row) => row.conversation_id === requested)) return;
+    if (!requested || opened.current === requested) return;
+    const target = rows?.find(row => matchesEpisode(row, requested));
+    if (!target) return;
     opened.current = requested;
     pendingFocus.current = 'thread';
-    setSelectedId(requested);
+    setSelectedId(inboxKey(target));
     setMobileChat(true);
   }, [requested, rows]);
 
@@ -177,18 +185,19 @@ export function RealConversations({ onDemo, requested = null }: { onDemo: () => 
         <div className="min-h-0 flex-1 overflow-y-auto pb-2">
           {error && <p role="alert" className="px-4 py-2 text-xs text-danger">{error}</p>}
           {rows === undefined ? <p className="px-4 py-4 text-xs text-ink-muted">Cargando conversaciones…</p>
-            : shown.length > 0 ? <ul>{shown.map((row) => <Row key={row.conversation_id} row={row} selected={row.conversation_id === selectedId} now={now} onSelect={select} />)}</ul>
-            : <EmptyState title={rows.length ? 'Sin resultados' : 'Aún no hay conversaciones'} description={rows.length ? 'Prueba otra búsqueda u otro filtro.' : 'Aparecerán aquí cuando el asistente califique un cliente y lo derive al CRM.'} />}
+            : shown.length > 0 ? <ul>{shown.map((row) => <Row key={inboxKey(row)} entry={row} selected={inboxKey(row) === selectedId} now={now} onSelect={select} />)}</ul>
+            : <EmptyState title={rows.length ? 'Sin resultados' : 'Aún no hay conversaciones'} description={rows.length ? 'Prueba otra búsqueda u otro filtro.' : 'Aparecerán aquí cuando el asistente registre un contacto o derive una conversación al CRM.'} />}
         </div>
       </section>
-      {selected ? <>
+      {selected && identity ? <>
         <div className={clsx('min-h-0 min-w-0 flex-col lg:flex', viewingChat && !detailsOpen ? 'flex' : 'hidden')}>
-          <LinkedOpportunityChat key={`${selected.conversation_id}:${selected.opportunity_id ?? ''}`} supabase={supabase} chatKey={chatKeyOf(selected)} contactName={contactLabel(selected)} sellerName={currentUser?.nombre}
+          <LinkedOpportunityChat key={contact ? inboxKey(contact) : JSON.stringify([context!.conversation_id, context!.opportunity_id])} supabase={supabase}
+            chatKey={contact ? { contactId: contact.contact_id } : chatKeyOf(context!)} contactName={contactLabel(identity)} sellerName={currentUser?.nombre}
             onCommand={() => setReloadKey((key) => key + 1)}
-            header={<RealConversationHeader conversation={selected} detailsId={detailsId} detailsOpen={detailsOpen} onToggleDetails={() => setDetails(!detailsOpen)} headingRef={headingRef} toggleRef={toggleRef} />} />
+            header={<RealConversationHeader conversation={context} contact={contact} detailsId={detailsId} detailsOpen={detailsOpen} onToggleDetails={() => setDetails(!detailsOpen)} headingRef={headingRef} toggleRef={toggleRef} />} />
         </div>
         <div id={detailsId} className={clsx('min-h-0 min-w-0 border-l border-line', !detailsOpen ? 'hidden' : viewingChat ? 'block' : 'hidden lg:block')}>
-          {detailsOpen && <RealConversationDetails conversation={selected} supabase={supabase} canQuote={hasPermission(['user'])}
+          {detailsOpen && <RealConversationDetails key={contact ? inboxKey(contact) : undefined} conversation={context} contact={contact} supabase={supabase} canQuote={hasPermission(['user'])}
             canCreateOpportunity={hasPermission(['user'])} onOpportunityCreated={() => setReloadKey((key) => key + 1)}
             titleId={`${detailsId}-title`} closeRef={closeRef} onClose={() => setDetails(false)} />}
         </div>

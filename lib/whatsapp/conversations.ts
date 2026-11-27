@@ -31,19 +31,21 @@ export type ConversationSummary = {
 };
 
 /** The chat a view reads and acts on: its linked opportunity or, without one, the bot's conversation. */
-export type ChatKey = { opportunityId: string; conversationId?: never } | { conversationId: string; opportunityId?: never };
+export type EpisodeChatKey = { opportunityId: string; conversationId?: never; contactId?: never } | { conversationId: string; opportunityId?: never; contactId?: never };
+export type ChatKey = EpisodeChatKey | { contactId: string; opportunityId?: never; conversationId?: never };
 
-export function chatKeyOf(summary: ConversationSummary): ChatKey {
+export function chatKeyOf(summary: Pick<ConversationSummary, 'opportunity_id' | 'conversation_id'>): EpisodeChatKey {
   return summary.opportunity_id ? { opportunityId: summary.opportunity_id } : { conversationId: summary.conversation_id };
 }
 
-/** The chat key of a take/release or send request: exactly one of `opportunity_id` or `conversation_id`. */
-export function chatRequest(key: ChatKey): { opportunity_id: string } | { conversation_id: string } {
+/** The chat key of a take/release or send request: exactly one identity. */
+export function chatRequest(key: ChatKey): { opportunity_id: string } | { conversation_id: string } | { contact_id: string } {
+  if (key.contactId !== undefined) return { contact_id: key.contactId };
   return key.opportunityId ? { opportunity_id: key.opportunityId } : { conversation_id: key.conversationId as string };
 }
 
 /** The customer's name, else the phone of a handoff that came without one. */
-export function contactLabel(summary: ConversationSummary): string {
+export function contactLabel(summary: Pick<ConversationSummary, 'contact_name' | 'phone'>): string {
   return summary.contact_name?.trim() || summary.phone || 'Cliente de WhatsApp';
 }
 
@@ -56,7 +58,7 @@ export const conversationFilters: { id: ConversationFilter; label: string }[] = 
 ];
 
 /** Who the last message came from, as a list preview prefix. */
-export function previewPrefix(summary: ConversationSummary): string {
+export function previewPrefix(summary: Pick<ConversationSummary, 'last_message'>): string {
   switch (summary.last_message?.sender) {
     case 'bot': return 'Asistente: ';
     case 'seller': return 'Vendedor: ';
@@ -65,7 +67,7 @@ export function previewPrefix(summary: ConversationSummary): string {
   }
 }
 
-export function attendedBy(summary: ConversationSummary): string {
+export function attendedBy(summary: Pick<ConversationSummary, 'owner' | 'holder_name'>): string {
   return summary.owner === 'human' ? `Atiende ${summary.holder_name ?? 'un vendedor'}` : 'Asistente';
 }
 

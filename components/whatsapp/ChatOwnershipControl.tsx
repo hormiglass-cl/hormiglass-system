@@ -50,6 +50,7 @@ const REFUSALS: Record<string, string> = {
   already_holder: 'Ya estás atendiendo este chat.',
   command_in_progress: 'Hay otra solicitud en curso para este chat. Espera unos segundos.',
   chat_not_linked: 'Esta oportunidad ya no tiene un chat de WhatsApp vinculado.',
+  contact_not_found: 'No se encontró el chat de este contacto.',
   chat_commands_unavailable: 'La conexión con el asistente aún no está activa.',
   result_unrecorded: 'No se pudo confirmar el resultado; revisa el estado en unos segundos.',
   network: 'No se pudo enviar la solicitud. Revisa tu conexión e inténtalo de nuevo.',
@@ -124,7 +125,7 @@ export function ChatOwnershipControl({ state, sending = false, feedback, onActio
  * Key by opportunity ID, or by conversation ID for a handed-off conversation without an opportunity.
  * Renders `fallback` when there is no chat: no WhatsApp lead link, or no open handoff to attend.
  */
-export function ChatOwnershipSection({ supabase, opportunityId, conversationId, fallback = null, renderContent = content => content, handoffControls = false, onCommand }: ChatKey & {
+export function ChatOwnershipSection({ supabase, opportunityId, conversationId, contactId, fallback = null, renderContent = content => content, handoffControls = false, onCommand }: ChatKey & {
   supabase: ReturnType<typeof createClient>;
   fallback?: ReactNode;
   /** Compose the independent history even while ownership is loading or unavailable. */
@@ -152,7 +153,9 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
   useEffect(() => {
     let active = true;
     void (async () => {
-      const { data, error } = opportunityId
+      const { data, error } = contactId !== undefined
+        ? await supabase.rpc('whatsapp_contact_inbox_chat_state', { p_contact_id: contactId })
+        : opportunityId
         ? await supabase.rpc('whatsapp_chat_state', { p_opportunity_id: opportunityId })
         : await supabase.rpc('whatsapp_conversation_chat_state', { p_conversation_id: conversationId });
       if (!active) return;
@@ -168,9 +171,9 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
       setState((data as ChatState | null) ?? null);
     })();
     return () => { active = false; };
-  }, [supabase, opportunityId, conversationId, reloadKey]);
+  }, [supabase, opportunityId, conversationId, contactId, reloadKey]);
 
-  const chatKey: ChatKey = opportunityId ? { opportunityId } : { conversationId: conversationId as string };
+  const chatKey: ChatKey = contactId !== undefined ? { contactId } : opportunityId ? { opportunityId } : { conversationId: conversationId as string };
   const finish = (done: typeof chatDone) => {
     done.current = true;
     setReloadKey((key) => key + 1);
@@ -192,7 +195,8 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
         // 1.2d: an applied take also acknowledges the handoff after the response; the re-read shows it.
         next = { kind: 'outcome', action, status: body.status as CommandStatus, error_code: typeof body.error_code === 'string' ? body.error_code : null };
       } else {
-        next = { kind: 'refusal', action, error: body && typeof body.error === 'string' ? body.error : 'command_failed' };
+        const error = body && typeof body.error === 'string' ? body.error : 'command_failed';
+        next = { kind: 'refusal', action, error: contactId !== undefined && error === 'chat_not_linked' ? 'contact_not_found' : error };
       }
     } catch {
       next = { kind: 'refusal', action, error: 'network' };
@@ -228,6 +232,6 @@ export function ChatOwnershipSection({ supabase, opportunityId, conversationId, 
   return <>{renderContent(<>
     {loadError && <p role="alert" className="px-4 py-2 text-xs text-danger">{loadError}</p>}
     {state && <ChatOwnershipControl state={state} sending={sending} feedback={feedback} onAction={(action) => void run(action)} />}
-    {state && handoffControls && <HandoffControl handoff={handoff} sending={handoffSending} feedback={handoffFeedback} onAction={(action) => void runHandoff(action)} />}
+    {state && contactId === undefined && handoffControls && <HandoffControl handoff={handoff} sending={handoffSending} feedback={handoffFeedback} onAction={(action) => void runHandoff(action)} />}
   </>)}</>;
 }

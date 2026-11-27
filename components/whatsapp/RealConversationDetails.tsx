@@ -1,17 +1,16 @@
 import { useState, type Ref } from 'react';
-import Link from 'next/link';
-import { ArrowUpRight, Plus, Receipt, X } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import type { createClient } from '../../lib/supabase/client';
 import { contactLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
+import type { InboxContact } from '../../lib/whatsapp/contact-inbox';
 import { CodeStamp } from '../ui/crm';
 import { ContactAvatar } from './ChatPrimitives';
-import { RealConversationCapturedLead } from './RealConversationCapturedLead';
-import { CreateContactOpportunityDialog, LinkNoticeStatus } from './CreateContactOpportunityDialog';
+import { CreateContactOpportunityDialog } from './CreateContactOpportunityDialog';
+import { cardActionClass, OpportunityDetails } from './ContactConversationCards';
 
-const actionClass = 'flex min-h-11 items-center justify-center gap-1.5 rounded-control border px-3 py-2 text-center font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
-
-export function RealConversationDetails({ conversation, supabase, canQuote, canCreateOpportunity, onOpportunityCreated, titleId, closeRef, onClose }: {
-  conversation: ConversationSummary;
+export function RealConversationDetails({ conversation, contact, supabase, canQuote, canCreateOpportunity, onOpportunityCreated, titleId, closeRef, onClose }: {
+  conversation?: ConversationSummary;
+  contact?: InboxContact;
   supabase: ReturnType<typeof createClient>;
   canQuote: boolean;
   /** Active sellers and admins can create an opportunity for an eligible 1.3 contact. */
@@ -22,11 +21,13 @@ export function RealConversationDetails({ conversation, supabase, canQuote, canC
   closeRef: Ref<HTMLButtonElement>;
   onClose: () => void;
 }) {
-  const { phone, code, title, opportunity_id: opportunityId, assigned_name: assignedName } = conversation;
-  const name = contactLabel(conversation);
+  const identity = contact ?? conversation!;
+  const { phone } = identity;
+  const { code, title, opportunity_id: opportunityId, assigned_name: assignedName } = conversation ?? {};
+  const name = contactLabel(identity);
   const [creating, setCreating] = useState(false);
-  const link = conversation.opportunity_link;
-  const opportunityHref = opportunityId && `/ventas?oportunidad=${encodeURIComponent(opportunityId)}`;
+  const canCreate = contact ? contact.episode_ids.length > 0 && contact.opportunity_link?.can_create : conversation?.opportunity_link?.can_create;
+  const multipleOpportunities = !conversation && contact?.contexts.some(item => item.opportunity_id !== null);
   return <section aria-labelledby={titleId} className="flex h-full min-h-0 min-w-0 flex-col bg-surface">
     <div className="flex h-15 shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted pl-4 pr-2 text-ink">
       <h2 id={titleId} className="truncate text-base font-semibold">Ficha del cliente</h2>
@@ -40,39 +41,29 @@ export function RealConversationDetails({ conversation, supabase, canQuote, canC
         <ContactAvatar name={name} size="xl" />
         <p className="t-section">{name}</p>
       </div>
-      <dl className="m-4 divide-y divide-line-subtle rounded-control border border-line">
+      {(phone || !multipleOpportunities) && <dl className="m-4 divide-y divide-line-subtle rounded-control border border-line">
         {phone && <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-3 py-2.5"><dt className="t-caption">Teléfono</dt><dd className="t-num font-semibold">{phone}</dd></div>}
-        {code ? <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
+        {!multipleOpportunities && (code ? <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
           <dt className="t-caption">Oportunidad</dt>
           <dd className="min-w-0 text-right"><CodeStamp>{code}</CodeStamp>{title && <span className="mt-1 block font-medium">{title}</span>}</dd>
         </div> : <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
           <dt className="t-caption">Oportunidad</dt>
           <dd className="min-w-0 text-right font-medium">Sin oportunidad en el CRM</dd>
-        </div>}
+        </div>)}
         {!opportunityId && assignedName && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
           <dt className="t-caption">Derivada a</dt>
           <dd className="min-w-0 text-right font-medium">{assignedName}</dd>
         </div>}
-      </dl>
-      {canCreateOpportunity && link?.can_create && <div className="mx-4 mb-4 grid gap-2">
-        <button type="button" onClick={() => setCreating(true)} className={`${actionClass} cursor-pointer border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
+      </dl>}
+      {canCreateOpportunity && canCreate && <div className="mx-4 mb-4 grid gap-2">
+        <button type="button" onClick={() => setCreating(true)} className={`${cardActionClass} cursor-pointer border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
           <Plus size={16} aria-hidden /> Crear oportunidad
         </button>
         {/* Mounted only while open: it reads the sale types setting. */}
-        {creating && <CreateContactOpportunityDialog conversation={conversation} open onClose={() => setCreating(false)}
+        {creating && <CreateContactOpportunityDialog conversation={identity} episodeIds={contact?.episode_ids} open onClose={() => setCreating(false)}
           onCreated={() => { setCreating(false); onOpportunityCreated(); }} />}
       </div>}
-      {canCreateOpportunity && opportunityId && link?.notice && <LinkNoticeStatus key={`notice:${opportunityId}`}
-        opportunityId={opportunityId} notice={link.notice} onRefresh={onOpportunityCreated} />}
-      {opportunityHref && <div className="mx-4 mb-4 grid gap-2">
-        <Link href={opportunityHref} prefetch={false} className={`${actionClass} border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
-          Abrir oportunidad <ArrowUpRight size={16} aria-hidden />
-        </Link>
-        {canQuote && <Link href={`${opportunityHref}&tab=cotizaciones`} prefetch={false} className={`${actionClass} border-line text-ink hover:bg-surface-muted`}>
-          <Receipt size={16} aria-hidden /> Cotizar
-        </Link>}
-      </div>}
-      {opportunityId && <RealConversationCapturedLead key={opportunityId} supabase={supabase} opportunityId={opportunityId} />}
+      {conversation && <OpportunityDetails conversation={conversation} supabase={supabase} canQuote={canQuote} canRetry={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
     </div>
   </section>;
 }

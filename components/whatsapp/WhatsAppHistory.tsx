@@ -5,12 +5,17 @@ import type { createClient } from '../../lib/supabase/client';
 import { awaitsConfirmation, mergePending, shouldStickToBottom, toChatMessages, type WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
 import { watchChatState } from '../../lib/whatsapp/chat-refresh';
 import { watchChatSignals } from '../../lib/whatsapp/chat-signal';
-import type { ChatKey } from '../../lib/whatsapp/conversations';
+import type { ChatMessage } from '../../lib/whatsapp/types';
+import type { EpisodeChatKey } from '../../lib/whatsapp/conversations';
 import { ChatThread } from './ChatPrimitives';
 import styles from './Scrollbars.module.css';
 
 /** The opportunity's WhatsApp conversation, in sent order, with who wrote each message. */
-export function WhatsAppHistory({ messages, emptyText = 'Aún no hay mensajes de WhatsApp en esta oportunidad.' }: { messages: WhatsAppHistoryRecord[]; emptyText?: string }) {
+export function WhatsAppHistory({ messages, emptyText }: { messages: WhatsAppHistoryRecord[]; emptyText?: string }) {
+  return <WhatsAppThread messages={toChatMessages(messages)} emptyText={emptyText} />;
+}
+
+export function WhatsAppThread({ messages, emptyText = 'Aún no hay mensajes de WhatsApp en esta oportunidad.' }: { messages: ChatMessage[]; emptyText?: string }) {
   const scroller = useRef<HTMLDivElement>(null);
   const shown = useRef(0);
   // Where the reader was before new messages grew the list (updated on scroll).
@@ -43,7 +48,7 @@ export function WhatsAppHistory({ messages, emptyText = 'Aún no hay mensajes de
     <div ref={scroller} tabIndex={0} role="region" aria-label="Mensajes de WhatsApp" onScroll={(e) => { const el = e.currentTarget; readerDistance.current = el.scrollHeight - el.scrollTop - el.clientHeight; }} className={`${styles.thread} min-h-32 flex-1 overflow-y-auto bg-app`}>
       {messages.length === 0
         ? <p className="px-4 py-4 text-xs text-ink-muted">{emptyText}</p>
-        : <ChatThread label="Historial de WhatsApp" messages={toChatMessages(messages)} />}
+        : <ChatThread label="Historial de WhatsApp" messages={messages} />}
     </div>
   </section>;
 }
@@ -52,7 +57,7 @@ export function WhatsAppHistory({ messages, emptyText = 'Aún no hay mensajes de
  * Key by opportunity ID, or by conversation ID for a handed-off conversation without an opportunity.
  * Renders nothing when there is no chat to read.
  */
-export function WhatsAppHistorySection({ supabase, opportunityId, conversationId, pending = [] }: ChatKey & {
+export function WhatsAppHistorySection({ supabase, opportunityId, conversationId, pending = [] }: EpisodeChatKey & {
   supabase: ReturnType<typeof createClient>;
   /** Messages the bot accepted that its `message.new` has not stored yet; shown right away. */
   pending?: WhatsAppHistoryRecord[];

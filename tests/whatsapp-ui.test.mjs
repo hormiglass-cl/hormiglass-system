@@ -62,7 +62,9 @@ module.exports = function(source) {
 import { RealConversations } from ${JSON.stringify(path.join(root, 'components/whatsapp/RealConversations'))};
 export const createClient = () => ({
   async rpc(name) {
-    if (name === 'whatsapp_conversations') return { data: await (await fetch('/fixture')).json(), error: null };
+    if (name === 'whatsapp_contact_inbox') return { data: await (await fetch('/fixture')).json(), error: null };
+    if (name === 'whatsapp_contact_inbox_chat_state') return { data: { owner: 'bot', can_take: true, can_release: false, last_command: null }, error: null };
+    if (name === 'whatsapp_contact_history') return { data: [], error: null };
     return { data: name.endsWith('_messages') ? [] : null, error: null };
   },
   from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }),
@@ -100,7 +102,14 @@ createRoot(document.getElementById('inbox')).render(<RealConversations onDemo={(
     switch (new URL(route.request().url()).pathname) {
       case '/': return route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><main id="inbox"></main><script src="/inbox.js"></script>' });
       case '/inbox.js': return route.fulfill({ contentType: 'text/javascript', body: bundle });
-      case '/fixture': return route.fulfill({ json: rows });
+      case '/fixture': return route.fulfill({ json: rows.map(row => {
+        if (!row.opportunity_link) return { kind: 'legacy', legacy: row };
+        const { conversation_id, opportunity_id, contact_name, phone, owner, holder_name, last_message } = row;
+        return { kind: 'contact', contact_id: `contact-${conversation_id}`, contact_name, phone, owner, holder_name, last_message,
+          state: 'qualifying', progress: 25, stage: null, last_inbound_at: null, episode_ids: [conversation_id],
+          contexts: opportunity_id ? [row] : [], context: opportunity_id ? { conversation_id, opportunity_id } : null,
+          handoffs: [], opportunity_link: { can_create: row.opportunity_link.can_create } };
+      }) });
       case '/api/integrations/whatsapp/contact-opportunity': {
         const body = route.request().postDataJSON();
         posts.push(body);

@@ -7,10 +7,11 @@ import type { WhatsAppHistoryRecord } from '../../lib/whatsapp/history';
 import { ChatComposer } from './ChatComposer';
 import { ChatOwnershipSection } from './ChatOwnershipControl';
 import { WhatsAppHistorySection } from './WhatsAppHistory';
+import { ContactHistoryTimeline } from './ContactHistoryTimeline';
 
 /**
- * Real inbox variant. Ventas retains its own opportunity panel. Keyed by the linked opportunity or,
- * for a handed-off conversation without one, by its conversation ID; key the element by that identity.
+ * Real inbox chat. Key the element by its read/write identity to isolate drafts and pending echoes.
+ * Ventas retains its own opportunity panel; mapped contacts never use the legacy handoff control.
  */
 export function LinkedOpportunityChat({ supabase, chatKey, contactName, sellerName, header, onCommand }: {
   supabase: ReturnType<typeof createClient>;
@@ -24,11 +25,13 @@ export function LinkedOpportunityChat({ supabase, chatKey, contactName, sellerNa
   const [sent, setSent] = useState<WhatsAppHistoryRecord[]>([]);
   return <section aria-label={`Chat de WhatsApp · ${contactName}`} className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface text-sm text-ink">
     {header}
-    <ChatOwnershipSection supabase={supabase} {...chatKey} handoffControls onCommand={onCommand}
-      fallback={<p className="p-4 text-sm text-ink-muted">{chatKey.opportunityId ? 'Esta oportunidad ya no tiene un chat de WhatsApp vinculado.' : 'Esta conversación ya no tiene una derivación abierta.'}</p>}
+    <ChatOwnershipSection supabase={supabase} {...chatKey} handoffControls={chatKey.contactId === undefined} onCommand={onCommand}
+      fallback={<p className="p-4 text-sm text-ink-muted">{chatKey.contactId !== undefined ? 'No se encontró el chat de este contacto.' : chatKey.opportunityId ? 'Esta oportunidad ya no tiene un chat de WhatsApp vinculado.' : 'Esta conversación ya no tiene una derivación abierta.'}</p>}
       renderContent={control => <>
         {control}
-        <WhatsAppHistorySection supabase={supabase} {...chatKey} pending={sent} />
+        {chatKey.contactId !== undefined
+          ? <ContactHistoryTimeline supabase={supabase} contactId={chatKey.contactId} pending={sent} />
+          : <WhatsAppHistorySection supabase={supabase} {...chatKey} pending={sent} />}
         <ChatComposer {...chatKey} sellerName={sellerName} onSent={(message) => setSent((current) => [...current, message])} />
       </>} />
   </section>;

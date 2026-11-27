@@ -11,6 +11,11 @@ export type WhatsAppHistoryRecord = {
   seller_name: string | null;
 };
 
+export type ContactHistoryEntry = (WhatsAppHistoryRecord & { kind: 'message'; conversation_id: string }) | {
+  kind: 'closed_lead'; conversation_id: string; lead_id: string; outcome: 'won' | 'lost'; closed_at: string;
+  title: string | null; requirement: string | null;
+};
+
 const kinds: Record<string, ChatMessage['kind']> = { customer: 'customer', bot: 'assistant', seller: 'seller', system: 'event' };
 
 /** Maps stored messages to the chat thread. Sellers show their own name, never "Tú". */
@@ -25,6 +30,26 @@ export function toChatMessages(records: WhatsAppHistoryRecord[]): ChatMessage[] 
       ...(kind === 'seller' ? { author: record.seller_name ?? 'Vendedor' } : {}),
     };
   });
+}
+
+/** Contact entries retain RPC order across episodes and entry types. */
+export function contactTimeline(entries: ContactHistoryEntry[], pending: WhatsAppHistoryRecord[]): ChatMessage[] {
+  return [
+    ...entries.map((entry): ChatMessage => entry.kind === 'message'
+      ? { ...toChatMessages([entry])[0], id: JSON.stringify(['message', entry.conversation_id, entry.message_id]) }
+      : {
+        id: JSON.stringify(['closed_lead', entry.conversation_id, entry.lead_id]),
+        kind: 'event', at: Date.parse(entry.closed_at),
+        text: [entry.outcome === 'won' ? 'Ganada' : 'Perdida', entry.title, entry.requirement].filter(Boolean).join('\n'),
+      }),
+    ...toChatMessages(waitingContactEchoes(entries, pending)).map(message => ({ ...message, id: `pending:${message.id}` })),
+  ];
+}
+
+/** An inbound message or bot message cannot confirm a seller's optimistic send. */
+export function waitingContactEchoes(entries: ContactHistoryEntry[], pending: WhatsAppHistoryRecord[]) {
+  const echoed = new Set(entries.flatMap(entry => entry.kind === 'message' && entry.direction === 'outbound' && entry.sender === 'seller' ? [entry.message_id] : []));
+  return pending.filter(message => !echoed.has(message.message_id));
 }
 
 /** Pixels from the end that still count as "reading the latest messages". */

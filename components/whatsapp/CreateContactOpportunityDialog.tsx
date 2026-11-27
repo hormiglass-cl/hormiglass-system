@@ -33,8 +33,9 @@ async function post(payload: Record<string, unknown>): Promise<{ ok: true } | { 
 }
 
 /** Same fields as the «Nueva oportunidad» form in Ventas; the customer comes from the conversation. */
-export function CreateContactOpportunityDialog({ conversation, open, onClose, onCreated }: {
-  conversation: ConversationSummary;
+export function CreateContactOpportunityDialog({ conversation, episodeIds, open, onClose, onCreated }: {
+  conversation: Pick<ConversationSummary, 'contact_name' | 'phone'> & Partial<Pick<ConversationSummary, 'conversation_id'>>;
+  episodeIds?: string[];
   open: boolean;
   onClose: () => void;
   onCreated: () => void;
@@ -42,6 +43,10 @@ export function CreateContactOpportunityDialog({ conversation, open, onClose, on
   const formId = useId();
   const tiposVenta = useAjuste('tipos_venta').valor.lista;
   const [title, setTitle] = useState('');
+  const [episodeChoice, setEpisodeChoice] = useState('');
+  const episode = episodeIds === undefined ? conversation.conversation_id
+    : episodeChoice ? (episodeIds.includes(episodeChoice) ? episodeChoice : undefined)
+    : episodeIds.length === 1 ? episodeIds[0] : undefined;
   const [saleType, setSaleType] = useState('Instalación');
   const [modality, setModality] = useState<Modality>('instalacion');
   const [dueDate, setDueDate] = useState('');
@@ -55,10 +60,10 @@ export function CreateContactOpportunityDialog({ conversation, open, onClose, on
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!title.trim() || saving) return;
+    if (!title.trim() || !episode || saving) return;
     setSaving(true);
     setError('');
-    const result = await post({ action: 'create', conversation_id: conversation.conversation_id, title, sale_type: saleType, modality, due_date: dueDate || null });
+    const result = await post({ action: 'create', conversation_id: episode, title, sale_type: saleType, modality, due_date: dueDate || null });
     setSaving(false);
     if (!result.ok) {
       setError(refusal(result.error));
@@ -74,7 +79,7 @@ export function CreateContactOpportunityDialog({ conversation, open, onClose, on
     description="Se crea en Ventas a tu nombre y se envía un aviso al asistente de WhatsApp."
     footer={<div className="flex w-full flex-col gap-2 sm:flex-row sm:justify-end">
       <Button onClick={close}>Cancelar</Button>
-      <Button variant="primary" type="submit" form={formId} disabled={saving || !title.trim()}
+      <Button variant="primary" type="submit" form={formId} disabled={saving || !title.trim() || !episode}
         className="disabled:cursor-not-allowed disabled:opacity-50">{saving ? 'Creando…' : 'Crear oportunidad'}</Button>
     </div>}>
     <form id={formId} onSubmit={submit} className="space-y-4 break-words text-sm text-ink">
@@ -82,6 +87,12 @@ export function CreateContactOpportunityDialog({ conversation, open, onClose, on
         <div className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><dt className="t-caption">Cliente</dt><dd className="font-semibold">{contactLabel(conversation)}</dd></div>
         {conversation.phone && <div className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><dt className="t-caption">Teléfono</dt><dd className="t-num font-semibold">{conversation.phone}</dd></div>}
       </dl>
+      {episodeIds && (episodeIds.length > 1 || !episode) && <Field label="Conversación de WhatsApp" required>
+        {props => <select {...props} className={selectClass} required value={episode ?? ''} onChange={event => setEpisodeChoice(event.target.value)}>
+          <option value="">Selecciona una conversación</option>
+          {episodeIds.map(id => <option key={id} value={id}>{id}</option>)}
+        </select>}
+      </Field>}
       <Field label="Título de la oportunidad" required>
         {props => <TextInput {...props} required maxLength={200} value={title} placeholder="Ej. Pavimentación Pastelones Obra Apoquindo"
           onChange={event => setTitle(event.target.value)} />}
