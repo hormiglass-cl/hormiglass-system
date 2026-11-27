@@ -87,6 +87,7 @@ import {
 } from '../../lib/oportunidad-perdida';
 import { CodeStamp, StatusBadge, Button, Dialog, Field, TextInput, Select } from '../../components/ui/crm';
 import { KanbanCard } from '../../components/ventas/KanbanCard';
+import { ComisionComercialSection, montoComision } from '../../components/ventas/ComisionComercialSection';
 import { CapturedDataPending, OpportunityActivity } from '../../components/whatsapp/OpportunityActivity';
 import { LeadRecordSection } from '../../components/whatsapp/LeadRecordPanel';
 import { useConfirm, useToast } from '../../components/ui/feedback';
@@ -1728,6 +1729,34 @@ export default function PipelineVentasPage() {
       toast({ message: mensajeError(err, 'No se pudo marcar la oportunidad como perdida.'), tone: 'danger' });
     } finally {
       setSavingPerdida(false);
+    }
+  };
+
+  const [liquidandoComision, setLiquidandoComision] = useState(false);
+
+  const liquidarComision = async (op: OportunidadVenta) => {
+    const ejecutivo = (usersList as Usuario[])?.find((u) => u.id === op.asignado_a)?.nombre || 'asignado';
+    const ok = await confirmDialog({
+      title: '¿Confirmar liquidación de comisión?',
+      message: `Se marcará como pagada la comisión por $${montoComision(op).toLocaleString('es-CL')} correspondiente al ejecutivo comercial ${ejecutivo}.`,
+      confirmLabel: 'Confirmar pago de comisión',
+    });
+    if (!ok) return;
+    setLiquidandoComision(true);
+    try {
+      const { error } = await supabase.rpc('marcar_comision_pagada', { p_oportunidad_id: op.id });
+      if (error) throw error;
+      const { data } = await supabase.from('oportunidades')
+        .select('comision_estado, comision_fecha_pago, comision_pagada_por, comision_notas')
+        .eq('id', op.id).maybeSingle();
+      const campos = data ?? { comision_estado: 'pagada' as const };
+      setOportunidades((prev) => prev.map((o) => (o.id === op.id ? { ...o, ...campos } : o)));
+      setSelectedOp((prev) => (prev && prev.id === op.id ? { ...prev, ...campos } : prev));
+      toast({ message: 'Comisión liquidada y marcada como pagada exitosamente.', tone: 'success' });
+    } catch (err) {
+      toast({ message: mensajeError(err, 'No se pudo liquidar la comisión.'), tone: 'danger' });
+    } finally {
+      setLiquidandoComision(false);
     }
   };
 
@@ -3432,6 +3461,15 @@ export default function PipelineVentasPage() {
                       </div>
                     </section>
 
+                    <ComisionComercialSection
+                      op={selectedOp}
+                      ejecutivo={(usersList as Usuario[])?.find((u) => u.id === selectedOp.asignado_a)?.nombre}
+                      gestorObra={(usersList as Usuario[])?.find((u) => u.id === selectedOp.responsable_operativo_id)?.nombre}
+                      puedeLiquidar={currentUser?.rol === 'admin' || currentUser?.rol === 'finanzas'}
+                      liquidando={liquidandoComision}
+                      onLiquidar={() => void liquidarComision(selectedOp)}
+                    />
+
                     {/* Listado de Cotizaciones de la Oportunidad */}
                     <section className="border-t border-line pt-5 space-y-3 first:border-t-0 first:pt-0">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3456,7 +3494,6 @@ export default function PipelineVentasPage() {
                             <Button
                               variant="primary"
                               disabled={vinculandoCot || selectedCandidateCotIds.length === 0}
-                              // eslint-disable-next-line react-hooks/refs -- el compilador marca el ref de cierre que usan los handlers de oportunidad; aquí solo se invoca en un click
                               onClick={() => void vincularCotizacionesSeleccionadas(selectedOp)}
                             >
                               {vinculandoCot ? 'Vinculando...' : selectedCandidateCotIds.length > 1 ? `Vincular ${selectedCandidateCotIds.length} cotizaciones` : 'Vincular cotización'}

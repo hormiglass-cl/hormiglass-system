@@ -112,12 +112,16 @@ test('Fase 3: verificación de interfaces y UI de ventas para comisiones y roles
   assert.ok(typesCode.includes('comision_monto?: number;'), 'lib/types.ts debe tener comision_monto');
   assert.ok(typesCode.includes("comision_estado?: 'pendiente' | 'lista_para_pago' | 'pagada';"), 'lib/types.ts debe tener comision_estado con sus 3 estados');
 
-  const ventaDetailPath = path.resolve('app/ventas/[id]/page.tsx');
-  const ventaDetailCode = fs.readFileSync(ventaDetailPath, 'utf8');
+  // La ficha /ventas/[id] redirige al detalle del pipeline; el panel vive en un componente propio.
+  const panelPath = path.resolve('components/ventas/ComisionComercialSection.tsx');
+  assert.ok(fs.existsSync(panelPath), 'components/ventas/ComisionComercialSection.tsx debe existir');
+  const panelCode = fs.readFileSync(panelPath, 'utf8');
+  assert.ok(panelCode.includes('Comisión Comercial'), 'El panel debe titularse Comisión Comercial');
+  assert.ok(panelCode.includes('Gestor de obra en patio'), 'El panel debe clarificar rol de Gestor de Obra');
+  assert.ok(panelCode.includes('Edith Tapia'), 'El panel debe contemplar a Edith Tapia como gestora de obra');
+  assert.ok(panelCode.includes('Liquidar y marcar pagada'), 'El panel debe tener botón de liquidar');
 
-  assert.ok(ventaDetailCode.includes('Comisión Comercial'), 'app/ventas/[id]/page.tsx debe mostrar panel de Comisión Comercial');
-  assert.ok(ventaDetailCode.includes('marcar_comision_pagada'), 'app/ventas/[id]/page.tsx debe incluir llamada a RPC marcar_comision_pagada');
-  assert.ok(ventaDetailCode.includes('Gestor de obra en patio'), 'app/ventas/[id]/page.tsx debe clarificar rol de Gestor de Obra');
-  assert.ok(ventaDetailCode.includes('Edith Tapia'), 'app/ventas/[id]/page.tsx debe contemplar a Edith Tapia como gestora de obra');
-  assert.ok(ventaDetailCode.includes('Liquidar y marcar pagada'), 'app/ventas/[id]/page.tsx debe tener botón de liquidar');
+  const pipelineCode = fs.readFileSync(path.resolve('app/ventas/page.tsx'), 'utf8');
+  assert.ok(pipelineCode.includes('<ComisionComercialSection'), 'El detalle de oportunidad del pipeline debe mostrar el panel de comisión');
+  assert.ok(pipelineCode.includes("rpc('marcar_comision_pagada'"), 'El detalle de oportunidad debe llamar a la RPC marcar_comision_pagada');
 });

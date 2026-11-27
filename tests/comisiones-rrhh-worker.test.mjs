@@ -62,8 +62,8 @@ test('Navegación lateral Sidebar: colapsada por defecto y persistencia', () => 
   const code = fs.readFileSync(sidebarPath, 'utf8');
 
   assert.ok(
-    code.includes("['inicio', 'comercial', 'compras', 'calendarios', 'finanzas', 'administracion', 'sistema']"),
-    'Sidebar debe inicializar todos los grupos de navegación colapsados/cerrados por defecto'
+    code.includes("['inicio', 'comercial', 'compras', 'calendarios', 'administracion', 'sistema']"),
+    'Sidebar debe iniciar cerrados todos los grupos salvo Finanzas, igual que en producción'
   );
   assert.ok(
     code.includes('localStorage.setItem(STORAGE_KEY'),
