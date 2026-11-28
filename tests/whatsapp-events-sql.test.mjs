@@ -455,6 +455,8 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
     });
     const inboxMigration = 'supabase/migrations/20261127130000_whatsapp_contact_inbox.sql';
     execFileSync('psql', [...args, '-f', resolve(inboxMigration)], opts);
+    execFileSync('psql', [...args, '-f', resolve('supabase/migrations/20261127140000_whatsapp_guarded_handoff_commands.sql')], opts);
+    execFileSync('psql', [...args, '-f', resolve('supabase/migrations/20261128190000_whatsapp_explicit_episode_handoffs.sql')], opts);
     execFileSync('psql', [...args, '-f', resolve('supabase/tests/whatsapp_contact_inbox.sql')], opts);
     const inbox = 'SELECT whatsapp_contact_inbox();';
     const history = id => `SELECT whatsapp_contact_history('${id}');`;
@@ -578,7 +580,6 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
       const { code: _code, ...noticeIdentity } = pending;
       assert.deepEqual(ok(await call(notice(pending.opportunity_id))), { ...noticeIdentity, reused: true });
     });
-    execFileSync('psql', [...args, '-f', resolve('supabase/migrations/20261127140000_whatsapp_guarded_handoff_commands.sql')], opts);
     for (const linked of [false, true]) {
       await t.test(`S3d.2: exact case guard for ${linked ? 'opportunity' : 'conversation'} alias`, async () => {
         const contact_id = `guard-contact-${linked}`;
@@ -642,6 +643,102 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
         assert.deepEqual(ok(await call(cmd(ack, replacement))), { ...legacy, reused: true });
       });
     }
+    await t.test('S3d.3: authorize and compare only the selected episode and its persisted sale', async () => {
+      const contact_id = 'paired-contact';
+      const [a, b, c] = ['paired-a', 'paired-b', 'paired-c'];
+      const event = (conversation_id, event_id, type, data) => receive({ schema_version: 1, protocol_revision: '1.3',
+        contact_id, conversation_id, event_id, type, data });
+      const lead = async (episode, id) => ok(await event(episode, id, 'lead.qualified', { lead_id: id, revision: 1,
+        phone: '+56934892775', rut: 'paired-rut', name: 'Paired fixture', title: id, requirement: 'Glass', crm_seller_id: seller2 })).crm_opportunity_id;
+      const sale = await lead(a, 'paired-origin');
+      const otherSale = await lead(c, 'paired-other');
+      const open = async (episode, id, opportunityId) => {
+        const opened = ok(await event(episode, id, 'handoff.created', { handoff_id: id, kind: 'commercial', area: 'sales',
+          reason: 'human_requested', priority: 'alta', description: 'Paired fixture', crm_opportunity_id: opportunityId }));
+        assert.deepEqual([opened.status, opened.crm_opportunity_id], ['associated', opportunityId]);
+      };
+      await open(a, 'case-a', sale);
+      await open(b, 'case-b', sale);
+      await open(c, 'case-c', otherSale);
+      const row = findContact(await rowsFor(), contact_id);
+      assert.deepEqual(row.handoffs, [[a, 'case-a', sale], [b, 'case-b', sale], [c, 'case-c', otherSale]]
+        .map(([conversation_id, handoff_id, opportunity_id]) => ({ conversation_id, handoff_id, opportunity_id, state: 'notified' })));
+      assert.deepEqual(row.contexts.map(r => [r.conversation_id, r.opportunity_id]), [[a, sale], [b, null], [c, otherSale]]);
+      assert.equal(row.context, null);
+      const state = (episode, opportunityId = sale) => `SELECT whatsapp_episode_handoff_state('${opportunityId}','${episode}');`;
+      const cmd = (episode, expected, opportunityId = sale, type = 'resolved') =>
+        `SELECT whatsapp_episode_handoff_command('${opportunityId}','${episode}','handoff.${type}',${expected === null ? 'NULL' : `'${expected}'`});`;
+      const preflight = (handoff_id, state = 'notified') => ({ handoff: { handoff_id, state }, can_manage_handoff: true });
+      const before = fullSnapshot();
+      assert.deepEqual(ok(await call(state(a))), preflight('case-a'));
+      assert.deepEqual(ok(await call(state(b))), preflight('case-b'));
+      assert.deepEqual(ok(await call(state(b), 'authenticated', 3)), preflight('case-b'));
+      assert.deepEqual(ok(await call(state(c, otherSale))), preflight('case-c'));
+      for (const wrong of [state(b, otherSale), state(c), state('missing-episode')]) {
+        assert.deepEqual(ok(await call(wrong)), { handoff: null, can_manage_handoff: false });
+      }
+      for (const [sql, fn] of [[state(b), 'whatsapp_episode_handoff_state'], [cmd(b, 'case-a'), 'whatsapp_episode_handoff_command']]) {
+        for (const role of ['anon', 'service_role']) reject(await call(sql, role), `permission denied for function ${fn}`);
+        for (const user of [1, 4, 5, 9]) reject(await call(sql, 'authenticated', user), 'forbidden');
+      }
+      reject(await call(cmd(b, 'case-b', otherSale)), 'no_open_handoff');
+      reject(await call(cmd('missing-episode', 'case-a')), 'no_open_handoff');
+      reject(await call(cmd(b, null)), 'invalid_command');
+      for (const type of ['acknowledged', 'resolved']) {
+        reject(await call(cmd(b, 'case-a', sale, type)), 'handoff_changed');
+        // Model PostgREST GET: require the exact error before any write or row lock.
+        const refused = await call(`SET TRANSACTION READ ONLY;
+          DO $probe$
+          BEGIN
+            IF current_setting('transaction_read_only') <> 'on' THEN
+              RAISE EXCEPTION USING ERRCODE = 'XX000', MESSAGE = 'expected a read-only transaction';
+            END IF;
+            PERFORM public.whatsapp_episode_handoff_command('${sale}','${b}','handoff.${type}','case-a');
+            RAISE EXCEPTION USING ERRCODE = 'XX000', MESSAGE = 'stale handoff unexpectedly accepted';
+          EXCEPTION WHEN SQLSTATE 'P0001' THEN
+            IF SQLERRM <> 'handoff_changed' THEN RAISE; END IF;
+          END $probe$;`, 'authenticated', 2, true);
+        assert.deepEqual(refused, { code: 0, stdout: '', stderr: '' }, `read-only stale ${type}`);
+      }
+      for (const role of ['anon', 'authenticated', 'service_role']) {
+        reject(await call(`SELECT public.whatsapp_episode_handoff_target('${sale}','${b}');`, role),
+          'permission denied for function whatsapp_episode_handoff_target');
+      }
+      assert.equal(q(`SELECT count(*) FROM pg_proc p
+        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+        WHERE p.oid IN (
+          'public.whatsapp_episode_handoff_target(uuid,text)'::regprocedure,
+          'public.whatsapp_episode_handoff_state(uuid,text)'::regprocedure,
+          'public.whatsapp_episode_handoff_command(uuid,text,text,text)'::regprocedure
+        ) AND a.grantee = 0 AND a.privilege_type = 'EXECUTE'`), '0', 'no PUBLIC EXECUTE on the paired handoff functions');
+      assert.deepEqual(fullSnapshot(), before, 'refusals preserve cases, lead links and outbox');
+      assert.deepEqual(ok(await call(`SELECT whatsapp_chat_state('${sale}');`)).handoff, preflight('case-a').handoff);
+      const prepared = ok(await call(cmd(b, 'case-b')));
+      const payload = JSON.parse(prepared.body);
+      assert.deepEqual(payload, { schema_version: 1, protocol_revision: '1.2', event_id: prepared.event_id,
+        type: 'handoff.resolved', occurred_at: payload.occurred_at, data: { handoff_id: 'case-b', crm_seller_id: seller2 } });
+      const staged = fullSnapshot();
+      const newRows = staged.whatsapp_crm_outbox.filter(r => !before.whatsapp_crm_outbox.some(old => old.event_id === r.event_id));
+      assert.equal(newRows.length, 1);
+      assert.deepEqual([newRows[0].handoff_id, newRows[0].conversation_id, newRows[0].opportunity_id, newRows[0].status, newRows[0].body],
+        ['case-b', b, sale, 'sending', prepared.body]);
+      assert.deepEqual({ ...staged, whatsapp_crm_outbox: staged.whatsapp_crm_outbox.filter(r => r.event_id !== prepared.event_id) }, before);
+      assert.equal(ok(await linkedResult(prepared, 200, { result: 'applied' })).status, 'applied');
+      await open(b, 'case-b-replacement', sale);
+      const replaced = fullSnapshot();
+      assert.deepEqual(ok(await call(state(b))), preflight('case-b-replacement'));
+      assert.deepEqual(findContact(await rowsFor(), contact_id).handoffs.map(r => [r.handoff_id, r.opportunity_id]),
+        [['case-a', sale], ['case-b-replacement', sale], ['case-c', otherSale]]);
+      reject(await call(cmd(b, 'case-b')), 'handoff_changed');
+      assert.deepEqual(fullSnapshot(), replaced);
+      assert.deepEqual(replaced.whatsapp_lead_links, before.whatsapp_lead_links);
+      assert.deepEqual(replaced.whatsapp_handoffs.filter(r => ['case-a', 'case-c'].includes(r.external_handoff_id)),
+        before.whatsapp_handoffs.filter(r => ['case-a', 'case-c'].includes(r.external_handoff_id)));
+      // The explicitly paired same-episode case still uses the legacy scope.
+      const same = ok(await call(cmd(c, 'case-c', otherSale), 'authenticated', 2, true));
+      assert.deepEqual(JSON.parse(same.body).data, { handoff_id: 'case-c', crm_seller_id: seller2 });
+      assert.deepEqual(fullSnapshot(), replaced);
+    });
     // T2a: concurrent initial calls share one immutable intent and one server event.
     // Resolve the opportunity outside the client role: lead links remain private.
     const sendOp = execFileSync('psql', [...args, '-At', '-c', "SELECT opportunity_id FROM whatsapp_lead_links WHERE conversation_id='chat-cmd'"], opts).trim();

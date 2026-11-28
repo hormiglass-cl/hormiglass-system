@@ -49,11 +49,19 @@ export function handoffCommandRpc(target: ChatTarget, action: HandoffAction) {
     : { name: 'whatsapp_conversation_handoff_command', args: { p_conversation_id: target.conversationId, p_type: type } };
 }
 
-/** Explicit UI handoff request. Only this route adds the optional compare-and-prepare argument. */
+/** Only the handoff endpoint accepts a linked card's explicit episode and sale together. */
 export function handoffRequestRpc(fields: Record<string, unknown>) {
+  const { action, expected_handoff_id: expected, opportunity_id: opportunity, conversation_id: episode, contact_id: contact } = fields;
+  if (action !== 'acknowledge' && action !== 'resolve') return null;
+  if (opportunity !== undefined && episode !== undefined) {
+    if (contact !== undefined || typeof opportunity !== 'string' || !UUID.test(opportunity) ||
+      typeof episode !== 'string' || !CONVERSATION_ID.test(episode) ||
+      typeof expected !== 'string' || !CONVERSATION_ID.test(expected)) return null;
+    return { name: 'whatsapp_episode_handoff_command', args: { p_opportunity_id: opportunity, p_conversation_id: episode,
+      p_type: HANDOFF_EVENT_TYPES[action], p_expected_handoff_id: expected } };
+  }
   const target = parseChatTarget(fields);
-  const { action, expected_handoff_id: expected } = fields;
-  if (!target || (action !== 'acknowledge' && action !== 'resolve')) return null;
+  if (!target) return null;
   const rpc = handoffCommandRpc(target, action);
   if (expected === undefined) return rpc;
   if (typeof expected !== 'string' || !CONVERSATION_ID.test(expected)) return null;

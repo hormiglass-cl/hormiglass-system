@@ -58,13 +58,20 @@ export const createClient = () => ({
     const row = [...fixture.conversations, ...contexts].find(item => args?.p_opportunity_id
       ? item.opportunity_id === args.p_opportunity_id
       : !item.opportunity_id && item.conversation_id === args?.p_conversation_id);
-    fixture.reads.push(`${name}:${args?.p_opportunity_id ?? args?.p_conversation_id ?? args?.p_contact_id ?? ''}`);
+    const pair = args?.p_opportunity_id && args?.p_conversation_id;
+    fixture.reads.push(`${name}:${args?.p_opportunity_id ?? args?.p_conversation_id ?? args?.p_contact_id ?? ''}${pair ? `:${pair}` : ''}`);
     switch (name) {
       case 'whatsapp_conversations': return { data: fixture.failList ? null : [...fixture.conversations], error: fixture.failList ? {} : null };
       case 'whatsapp_contact_inbox': return { data: fixture.failList ? null : [...fixture.contactRows, ...fixture.conversations.map(legacy => ({ kind: 'legacy', legacy }))], error: fixture.failList ? {} : null };
       case 'whatsapp_contact_history': return { data: fixture.contactHistory[args!.p_contact_id!] ?? null, error: null };
       case 'whatsapp_contact_inbox_chat_state': return { data: fixture.contactChat, error: null };
       case 'whatsapp_conversation_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: true, can_release: false, last_command: null, handoff: row.handoff, can_manage_handoff: true }, error: null };
+      case 'whatsapp_episode_handoff_state': {
+        const handoff = fixture.contactRows.flatMap(contact => (contact.handoffs as (NonNullable<ConversationSummary['handoff']> & {
+          opportunity_id: string | null; conversation_id: string;
+        })[] | undefined) ?? []).find(item => pair && item.opportunity_id === args?.p_opportunity_id && item.conversation_id === pair);
+        return { data: { can_manage_handoff: Boolean(handoff), handoff: handoff && { handoff_id: handoff.handoff_id, state: handoff.state } }, error: null };
+      }
       case 'whatsapp_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: false, can_release: row.owner === 'human', last_command: null, handoff: row.handoff, can_manage_handoff: Boolean(row.handoff) }, error: null };
       case 'whatsapp_conversation_messages':
       case 'whatsapp_opportunity_messages': return { data: [{ message_id: 'fixture-message', direction: 'inbound', sender: 'customer', text: `Mensaje de ${row?.contact_name}`, sent_at: '2026-11-18T10:00:00Z', crm_seller_id: null, seller_name: null }], error: null };

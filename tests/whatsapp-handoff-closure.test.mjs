@@ -23,6 +23,7 @@ registerHooks({
 const { verifySignature } = await import('../lib/integrations/whatsapp/hmac.ts');
 const { POST: handoffPOST } = await import('../app/api/integrations/whatsapp/handoff/route.ts');
 const { POST: chatPOST } = await import('../app/api/integrations/whatsapp/chat/route.ts');
+const { POST: messagePOST } = await import('../app/api/integrations/whatsapp/messages/route.ts');
 
 // 1.2d T3: «Atender» / «Cerrar contingencia» go through the chat command outbox, sender and recording.
 const secret = 'crm-to-bot-local-test-secret-32-bytes!';
@@ -139,6 +140,39 @@ test('S3d.2: closed and replaced selections refuse without dispatch, result reco
       assert.deepEqual(s.rpcCalls, [{ name, args: { ...args, p_expected_handoff_id: 'wa-h1' } }]);
       assert.deepEqual(s.fetches, []);
     }
+  }
+});
+
+test('S3d.3: the explicit linked pair requires an expected ID and stale requests never fall back', async () => {
+  configure();
+  const pair = { opportunity_id: op, conversation_id: 'episode-b', action: 'resolve' };
+  for (const extra of [{}, { expected_handoff_id: null }, { expected_handoff_id: 'a\n' },
+    { expected_handoff_id: 'case-a', contact_id: 'contact' }, { expected_handoff_id: 'case-a', conversation_id: 'bad episode' },
+    { expected_handoff_id: 'case-a', opportunity_id: 'bad uuid' }]) {
+    const s = stubs({ rpc: unexpected, bot: unexpected });
+    const response = await handoff({ ...pair, ...extra });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid_request' });
+    assert.deepEqual([s.rpcCalls, s.fetches], [[], []]);
+  }
+  const generic = stubs({ rpc: unexpected, bot: unexpected });
+  for (const unrelated of [await chat({ ...pair, action: 'take' }),
+    await messagePOST(request('messages', { opportunity_id: op, conversation_id: pair.conversation_id, client_message_id: seller, text: 'hola' }))]) {
+    assert.equal(unrelated.status, 400);
+    assert.deepEqual(await unrelated.json(), { error: 'invalid_request' });
+  }
+  assert.deepEqual([generic.rpcCalls, generic.fetches], [[], []]);
+
+  for (const [expected, error, status] of [['case-a', 'handoff_changed', 409], ['old-case-b', 'handoff_changed', 409],
+    ['case-b', 'forbidden', 403], ['case-b', 'no_open_handoff', 404]]) {
+    const s = stubs({ rpc: () => ({ data: null, error: { code: 'P0001', message: error } }), bot: unexpected });
+    const response = await handoff({ ...pair, expected_handoff_id: expected });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(await response.json(), { error });
+    assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_episode_handoff_command', args: { p_opportunity_id: op,
+      p_conversation_id: 'episode-b', p_type: 'handoff.resolved', p_expected_handoff_id: expected } }]);
+    assert.deepEqual(s.fetches, [], 'no sender or result RPC');
   }
 });
 

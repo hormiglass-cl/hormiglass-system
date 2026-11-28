@@ -5,8 +5,8 @@ import { crmCommandsConfig, recordCommandResult } from '../../../../../lib/integ
 // 1.2d: the routed seller (no opportunity) or the opportunity's assigned seller, or an admin, acknowledges
 // («Atender») or resolves («Cerrar contingencia») the chat's open handoff. Same outbox, signed bytes,
 // retries and result recording as chat.take; the handoff state changes only after the bot's 200.
-// A ficha sends expected_handoff_id with its opportunity_id or conversation_id. An open
-// replacement returns 409 handoff_changed; there is no fallback to the unguarded command.
+// A linked customer ficha supplies both opportunity_id and conversation_id with expected_handoff_id.
+// Legacy single-key bodies remain supported. A stale case returns 409 without dispatch or fallback.
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const refused: Record<string, number> = {

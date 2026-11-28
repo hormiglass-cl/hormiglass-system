@@ -644,7 +644,7 @@ describe('grouped contact inbox', () => {
     await check(smallChat.getByRole('button', { name: 'Enviar', exact: true })).toBeInViewport();
     await check.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   });
-  test('S3d.2: the second notice and case act on exactly the chosen ficha; stale refusal stays visible', { timeout: 30000 }, async t => {
+  test('S3d.2/S3d.3: the second notice stays on its sale and the cross-episode case stays on its selected ficha', { timeout: 30000 }, async t => {
     const open = await openInbox();
     const { page, row, card, posts } = await open(t, { width: 1440, height: 900 }, '', [
       { pathname: '/api/integrations/whatsapp/handoff', text: 'Failed to load resource: the server responded with a status of 409 (Conflict)' },
@@ -652,6 +652,13 @@ describe('grouped contact inbox', () => {
     ]);
     await check(row(ana)).toBeVisible();
     await showContacts(page);
+    await page.evaluate(() => {
+      const contact = window.inboxFixture.contactRows[0];
+      contact.episode_ids.push('group-later');
+      contact.handoffs[1].conversation_id = 'group-later';
+      contact.contexts[1].handoff = null; // historical sale alias cannot preflight the later case
+      window.dispatchEvent(new Event('focus'));
+    });
     await check(row(groupedName)).toBeVisible();
     await row(groupedName).click();
     const requests = [];
@@ -665,14 +672,14 @@ describe('grouped contact inbox', () => {
       if (body.action === 'acknowledge') {
         await page.evaluate(() => {
           const contact = window.inboxFixture.contactRows[0];
-          contact.handoffs[1].state = contact.contexts[1].handoff.state = 'acknowledged';
+          contact.handoffs[1].state = 'acknowledged';
         });
         await route.fulfill({ json: { status: 'applied' } });
       } else if (body.expected_handoff_id === 'case-dos') {
         await page.evaluate(() => {
           const contact = window.inboxFixture.contactRows[0];
-          contact.handoffs[1].handoff_id = contact.contexts[1].handoff.handoff_id = 'case-replacement';
-          contact.handoffs[1].state = contact.contexts[1].handoff.state = 'notified';
+          contact.handoffs[1].handoff_id = 'case-replacement';
+          contact.handoffs[1].state = 'notified';
         });
         await route.fulfill({ status: 409, json: { error: 'handoff_changed' } });
       } else {
@@ -689,6 +696,7 @@ describe('grouped contact inbox', () => {
     await secondSale.getByRole('button', { name: 'Reintentar aviso' }).click();
     const secondCase = card.getByRole('region', { name: 'Caso case-dos' });
     await check(card.getByRole('button', { name: 'Atender', exact: true })).toHaveCount(2);
+    assert.ok((await page.evaluate(() => window.inboxFixture.reads)).includes('whatsapp_episode_handoff_state:sale-dos:group-later'));
     await secondCase.getByRole('button', { name: 'Atender', exact: true }).click();
     await check(card.getByRole('status').filter({ hasText: 'El asistente registró que atiendes la derivación.' })).toBeVisible();
     await secondCase.getByRole('button', { name: 'Resolver', exact: true }).click();
@@ -703,9 +711,9 @@ describe('grouped contact inbox', () => {
     await check(replacement).toHaveCount(0);
     await check(card.getByRole('region', { name: 'Caso case-uno' })).toBeVisible();
     assert.deepEqual(requests, [{ action: 'resend', opportunity_id: 'sale-dos' },
-      { action: 'acknowledge', opportunity_id: 'sale-dos', expected_handoff_id: 'case-dos' },
-      { action: 'resolve', opportunity_id: 'sale-dos', expected_handoff_id: 'case-dos' },
-      { action: 'resolve', opportunity_id: 'sale-dos', expected_handoff_id: 'case-replacement' }]);
+      { action: 'acknowledge', opportunity_id: 'sale-dos', conversation_id: 'group-later', expected_handoff_id: 'case-dos' },
+      { action: 'resolve', opportunity_id: 'sale-dos', conversation_id: 'group-later', expected_handoff_id: 'case-dos' },
+      { action: 'resolve', opportunity_id: 'sale-dos', conversation_id: 'group-later', expected_handoff_id: 'case-replacement' }]);
     assert.deepEqual(posts, []);
   });
   test('S3d.2: creation needs a real episode and an explicit choice if there are two', { timeout: 30000 }, async t => {
@@ -768,8 +776,8 @@ describe('grouped contact inbox', () => {
       held.delete(id);
       await route.fulfill(response);
     };
-    const secondRequest = { action: 'acknowledge', opportunity_id: 'sale-dos', expected_handoff_id: 'case-dos' };
-    const firstRequest = { action: 'resolve', opportunity_id: 'sale-uno', expected_handoff_id: 'case-uno' };
+    const secondRequest = { action: 'acknowledge', opportunity_id: 'sale-dos', conversation_id: 'group-dos', expected_handoff_id: 'case-dos' };
+    const firstRequest = { action: 'resolve', opportunity_id: 'sale-uno', conversation_id: 'group-uno', expected_handoff_id: 'case-uno' };
 
     await check(attend(second)).toBeEnabled();
     await attend(second).evaluate(button => { button.click(); button.click(); });

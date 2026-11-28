@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowUpRight, Receipt } from 'lucide-react';
 import type { createClient } from '../../lib/supabase/client';
-import { chatKeyOf, chatRequest, handoffLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
+import { handoffLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
 import type { ContactCase, InboxContact } from '../../lib/whatsapp/contact-inbox';
 import { Button, CodeStamp, Dialog } from '../ui/crm';
 import { LinkNoticeStatus } from './CreateContactOpportunityDialog';
@@ -71,7 +71,9 @@ function CaseCard({ item, opportunity, supabase, command, onAction }: {
     void (async () => {
       try {
         const { data, error } = item.opportunity_id
-          ? await supabase.rpc('whatsapp_chat_state', { p_opportunity_id: item.opportunity_id })
+          ? await supabase.rpc('whatsapp_episode_handoff_state', {
+            p_opportunity_id: item.opportunity_id, p_conversation_id: item.conversation_id,
+          })
           : await supabase.rpc('whatsapp_conversation_chat_state', { p_conversation_id: item.conversation_id });
         if (active) setAllowed(!error && data?.can_manage_handoff === true && data.handoff?.handoff_id === item.handoff_id);
       } catch {
@@ -119,7 +121,8 @@ function ContactCases({ cases, opportunities, supabase, onRefresh }: {
     try {
       const response = await fetch('/api/integrations/whatsapp/handoff', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ ...chatRequest(chatKeyOf(item)), action, expected_handoff_id: item.handoff_id }),
+        body: JSON.stringify({ conversation_id: item.conversation_id,
+          ...(item.opportunity_id ? { opportunity_id: item.opportunity_id } : {}), action, expected_handoff_id: item.handoff_id }),
       });
       const body = await response.json().catch(() => null) as Record<string, unknown> | null;
       result = feedback(body, response.ok, action);
