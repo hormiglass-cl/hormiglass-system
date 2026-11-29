@@ -1,6 +1,6 @@
 # WhatsApp: etiquetas descriptivas para cotizaciones abiertas
 
-**Contrato confirmado por el equipo del bot. No habilitado todavía en `hormiglass-dev`.** El bot nuevo pide `label_format: "customer_v1"` dentro del cuerpo firmado. Si se omite el campo, la solicitud y la respuesta actuales no cambian: `label` conserva el formato que ya valida el bot activo.
+**Disponible y verificado por HTTPS privado en `hormiglass-dev`. No activado en el bot en vivo.** El bot nuevo pide `label_format: "customer_v1"` dentro del cuerpo firmado. Si se omite el campo, la solicitud y la respuesta actuales no cambian: `label` conserva el formato que ya valida el bot activo.
 
 ## Solicitud del bot nuevo
 
@@ -16,14 +16,14 @@
 
 ## Respuesta descriptiva
 
-`200 OK`. Ejemplo ilustrativo; estas descripciones no corresponden a las cotizaciones de prueba actuales.
+`200 OK`. Estas son las dos etiquetas y estados verificados en dev. Las referencias UUID del ejemplo son ilustrativas; el bot debe usar las que recibe.
 
 ```json
 {
   "quotes": [
     {
       "quote_ref": "847bea8a-fad7-4e44-a19e-7007a106965f",
-      "label": "Pastelones para retiro",
+      "label": "Pastelones",
       "status": "borrador"
     },
     {
@@ -57,4 +57,8 @@ La consulta sigue siendo de solo lectura. El cliente se resuelve únicamente por
 
 El equipo del bot confirmó que acepta `label: null` y que no muestra `quote_ref`. Si hay una sola cotización sin descripción, puede informar su estado sin inventar un nombre. Si hay varias y alguna lleva `label: null` o quedan dos etiquetas iguales, no muestra un selector. La vendedora sigue siendo quien comparte el presupuesto.
 
-**Próximo paso:** esperar la confirmación del CRM con dos cotizaciones distinguibles en el contacto de prueba de `hormiglass-dev`. No enviar `label_format` en el bot activo antes de esa confirmación.
+## Prueba desde el bot
+
+Usar `wa-prod-contact-30` contra `https://macbook-air-de-juan.tail005915.ts.net/api/integrations/whatsapp/open-quotes` desde la tailnet. Con `customer_v1`, el CRM devuelve `Pastelones` (`borrador`) e `Instalación de pastelones` (`enviada`). Sin `label_format`, devuelve los mismos registros con `Cotización COT-9901` y `Cotización COT-9902`, respectivamente. Son datos sintéticos de dev, no creados desde la interfaz de Ventas; `enviada` es solo el estado del fixture. No se envió ningún mensaje ni presupuesto.
+
+También se verificó `label: null` antes de cargar las etiquetas, y que una firma ausente o alterada devuelve `401`. El modo nuevo queda listo para que lo pruebe el equipo del bot en dev, no para activarlo en el bot en vivo.
