@@ -1,0 +1,26 @@
+import 'server-only';
+import { readBoundedJson } from './crm-sender';
+import type { receiverConfig } from './server';
+
+type Config = NonNullable<ReturnType<typeof receiverConfig>>;
+
+export async function lookupOpenQuotes(config: Config, contactId: string) {
+  const response = await fetch(`${config.url}/rest/v1/rpc/whatsapp_open_quotes`, {
+    method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
+    headers: { 'Content-Type': 'application/json', apikey: config.key, Authorization: `Bearer ${config.key}` },
+    body: JSON.stringify({ p_contact_id: contactId }),
+  });
+  const result = response.ok && await readBoundedJson(response, 1024 * 1024);
+  if (!result) throw new Error('invalid_lookup_result');
+  const { error, quotes } = result;
+  if (error === 'customer_not_linked' || error === 'ambiguous_customer') return { error };
+  if (error !== undefined || !Array.isArray(quotes)) throw new Error('invalid_lookup_result');
+  return { quotes: quotes.map((row: unknown) => {
+    if (!row || typeof row !== 'object') throw new Error('invalid_quote');
+    const { quote_ref, label, status } = row as Record<string, unknown>;
+    if (typeof quote_ref !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quote_ref)
+      || typeof label !== 'string' || !label.startsWith('Cotización ')
+      || (status !== 'borrador' && status !== 'enviada')) throw new Error('invalid_quote');
+    return { quote_ref, label, status };
+  }) };
+}

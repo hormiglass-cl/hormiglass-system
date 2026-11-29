@@ -35,9 +35,10 @@ function getAuthCookieSignature(request: NextRequest): string {
  * Optimizado con caché en memoria para eliminar latencia en navegación interna.
  */
 export async function proxy(request: NextRequest) {
-  // This exact service endpoint authenticates raw bytes with HMAC, never cookies.
+  // These exact service endpoints authenticate raw bytes with HMAC, never cookies.
   // Keep before cookie reads/client creation (the legacy client has a prod fallback).
-  if (request.nextUrl.pathname === '/api/integrations/whatsapp/events') {
+  if (request.nextUrl.pathname === '/api/integrations/whatsapp/events'
+    || request.nextUrl.pathname === '/api/integrations/whatsapp/open-quotes') {
     return NextResponse.next({ request });
   }
   let supabaseResponse = NextResponse.next({ request });
