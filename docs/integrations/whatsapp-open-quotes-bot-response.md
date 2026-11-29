@@ -17,7 +17,7 @@ Hola. Proponemos una consulta autenticada y de solo lectura para que el bot pued
 }
 ```
 
-Enviar solo los dos campos del ejemplo. El cuerpo no puede superar 65 536 bytes.
+Enviar solo los dos campos del ejemplo, una vez cada uno. El cuerpo no puede superar 65 536 bytes.
 
 Aunque usa `POST` para firmar el cuerpo, la consulta no crea eventos ni modifica clientes, oportunidades o cotizaciones. El CRM resuelve el `contact_id` a un único cliente mediante el vínculo registrado en WhatsApp. No busca por nombre ni teléfono. Si hay más de un cliente posible, no devuelve cotizaciones.
 
@@ -38,7 +38,7 @@ Aunque usa `POST` para firmar el cuerpo, la consulta no crea eventos ni modifica
 ```
 
 - `quote_ref`: referencia estable de la cotización.
-- `label`: etiqueta derivada del número de cotización, no de texto libre.
+- `label`: `Cotización ` seguido de un número con formato `COT-####` o `COT-AAAA-NNN-vN` (folio de 3 o 4 dígitos y versión de 1 a 10 dígitos). Si el número guardado no tiene uno de esos formatos, la etiqueta es `Cotización <quote_ref>`; nunca se devuelve el texto libre.
 - `status`: `borrador` o `enviada`. Se excluyen las cotizaciones aprobadas, declinadas y rechazadas.
 
 Se devuelven solo esos tres campos. No se incluyen precios, partidas, presupuestos, PDFs, adjuntos ni datos del cliente. No hace falta que la cotización esté vinculada a una conversación para incluirla.

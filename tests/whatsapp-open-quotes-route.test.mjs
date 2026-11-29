@@ -36,7 +36,7 @@ function request(payload = body, { timestamp = String(now), signature, contentTy
 }
 async function check(t, req, status, result, upstream, changeConfig) {
   t.mock.method(Date, 'now', () => now * 1000);
-  t.mock.method(globalThis, 'fetch', async () => Response.json(upstream));
+  t.mock.method(globalThis, 'fetch', async () => Response.json(upstream ?? { quotes: [quote] }));
   const env = { WHATSAPP_EVENTS_ENABLED: 'true', WHATSAPP_EVENTS_SUPABASE_URL: url,
     WHATSAPP_EVENTS_HMAC_SECRET: secret, WHATSAPP_EVENTS_SERVICE_ROLE_KEY: key };
   const originalEnv = process.env;
@@ -45,11 +45,11 @@ async function check(t, req, status, result, upstream, changeConfig) {
   if (changeConfig) process.env.WHATSAPP_EVENTS_SUPABASE_URL = 'https://other.test';
   const { POST } = await import('../app/api/integrations/whatsapp/open-quotes/route.ts');
   const response = await POST(req);
-  assert.equal(response.status, status);
-  assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.equal(await response.text(), JSON.stringify(result));
+  const text = await response.text();
   const calls = fetch.mock.calls;
-  assert.equal(calls.length, upstream === undefined ? 0 : 1);
+  assert.deepEqual({ status: response.status, text, lookups: calls.length },
+    { status, text: JSON.stringify(result), lookups: upstream === undefined ? 0 : 1 });
+  assert.equal(response.headers.get('cache-control'), 'no-store');
   if (calls.length) {
     const [endpoint, options] = calls[0].arguments;
     assert.equal(endpoint, `${url}/rest/v1/rpc/whatsapp_open_quotes`);
@@ -65,6 +65,7 @@ for (const [name, offset] of [['exact bytes and +300s', 300], ['exact bytes and 
     request(` { "contact_id": "${contact_id}", "protocol_revision": "1.3" }\n`, { timestamp: String(now + offset) }),
     200, { quotes: [quote] }, { quotes: [{ ...quote, monto_total: 125, pdf_url: 'hidden' }], customer: 'hidden' }));
 }
+const repeatedSelector = '{"protocol_revision":"1.3","contact_id":"unused-test-id","contact_id":"wa-prod-contact-30"}';
 for (const [name, req] of [
   ['missing signature', () => { const req = request('not json'); req.headers.delete('X-WhatsApp-Signature'); return req; }],
   ['missing timestamp', () => { const req = request(); req.headers.delete('X-WhatsApp-Timestamp'); return req; }],
@@ -72,6 +73,7 @@ for (const [name, req] of [
   ['expired signature', () => request(body, { timestamp: String(now - 301) })],
   ['future signature', () => request(body, { timestamp: String(now + 301) })],
   ['one changed byte', () => request(`${JSON.stringify(body)} `, { signature: signed(JSON.stringify(body), now) })],
+  ['duplicate selector with invalid signature', () => request(repeatedSelector, { signature: 'v1=' + '0'.repeat(64) })],
 ]) test(`S1/S4: ${name} is unauthorized with no lookup`, t => check(t, req(), 401, { error: 'unauthorized' }));
 
 for (const [name, payload, options] of [
@@ -79,6 +81,9 @@ for (const [name, payload, options] of [
   ['wrong revision', { ...body, protocol_revision: '1.2' }], ['missing contact', { protocol_revision: '1.3' }],
   ['invalid contact', { ...body, contact_id: '+56900000000' }], ['extra selector', { ...body, customer_id: quote.quote_ref }],
   ['wrong content type', body, { contentType: 'text/plain' }], ['oversized body', ' '.repeat(65537)],
+  ['duplicate selector', repeatedSelector],
+  ['escaped-equivalent duplicate selector', String.raw`{"contact_id":"unused-test-id","protocol_revision":"1.3","contact_\u0069d":"wa-prod-contact-30"}`],
+  ['escaped-equivalent duplicate revision', String.raw`{"protocol_revision":"1.2","protocol_\u0072evision":"1.3","contact_id":"wa-prod-contact-30"}`],
 ]) test(`S4: ${name} is invalid with no lookup`, t => check(t, request(payload, options), 400, { error: 'invalid_request' }));
 
 for (const [name, status, result] of [
@@ -88,3 +93,21 @@ for (const [name, status, result] of [
 
 test('S1: a non-dev configuration never connects', t => check(t, request(), 503, { error: 'lookup_unavailable' }, undefined, true));
 test('S2: malformed upstream data fails closed', t => check(t, request(), 503, { error: 'lookup_unavailable' }, { quotes: [{ ...quote, status: 'aprobada' }] }));
+for (const [name, label] of [
+  ['free text', 'Cotización COT-0042 / presupuesto $999 / quote.pdf'],
+  ['another quote’s UUID', 'Cotización 30000000-0000-4000-8000-000000000001'],
+  ['overlong short code', 'Cotización COT-00042'],
+  ['overlong version', 'Cotización COT-2026-1234-v12345678901'],
+  ['trailing newline', 'Cotización COT-0042\n'],
+]) test(`S2: ${name} from upstream is never echoed`, t => check(t, request(), 503,
+  { error: 'lookup_unavailable' }, { quotes: [quote, { ...quote, label }] }));
+
+test('S2/S4: escaped string members, versioned codes and own-reference fallback remain valid', t => {
+  const quotes = [
+    { ...quote, label: `Cotización ${quote.quote_ref}` },
+    { ...quote, quote_ref: '30000000-0000-4000-8000-000000000001', label: 'Cotización COT-2026-123-v1' },
+    { ...quote, quote_ref: '30000000-0000-4000-8000-000000000002', label: 'Cotización COT-2026-1234-v2147483647' },
+  ];
+  return check(t, request(String.raw`{"protocol_\u0072evision":"1\u002e3","contact_id":"wa-prod-contact-\u00330"}`),
+    200, { quotes }, { quotes });
+});

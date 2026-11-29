@@ -55,6 +55,23 @@ test('service RPC: disposable database, no remote connections', async t => {
     await t.test('S1/S2: exact projection includes manual Ventas and excludes closed and other-customer quotes', () => {
       for (const id of ['wa-prod-contact-30', 'episode-only']) expect(id, { quotes });
     });
+    await t.test('S2: legacy quote number is replaced by its UUID without losing quotes or mutating stored rows', () => {
+      const [legacy, versioned] = quotes;
+      const { status, stdout, stderr } = spawnSync('psql', [...args, '-c', 'BEGIN;', '-c',
+        `UPDATE public.cotizaciones SET numero_cotizacion = 'COT-0042 / presupuesto $999 / quote.pdf' WHERE id = '${legacy.quote_ref}';
+         UPDATE public.cotizaciones SET numero_cotizacion = 'COT-2026-1234-v2147483647' WHERE id = '${versioned.quote_ref}';`,
+        '-c', 'SET LOCAL ROLE service_role;',
+        '-c', "SELECT public.whatsapp_open_quotes('wa-prod-contact-30');", '-c', 'ROLLBACK;'], opts);
+      assert.equal(snapshot(), before, 'the synthetic fixture changes were rolled back; stored rows are unchanged');
+      assert.equal(stderr, '');
+      assert.equal(status, 0);
+      const actual = JSON.parse(stdout);
+      assert.deepEqual(actual, { quotes: [
+        { ...legacy, label: `Cotización ${legacy.quote_ref}` },
+        { ...versioned, label: 'Cotización COT-2026-1234-v2147483647' },
+      ] });
+      assert.equal(new Set(actual.quotes.map(row => row.label)).size, quotes.length);
+    });
     await t.test('S1/S4: linked customer with no open quotes returns an empty array', () => expect('empty', { quotes: [] }));
     await t.test('S1/S4: no name or phone inference and no unregistered alias resolution', () => {
       for (const id of ['missing', 'unlinked', 'legacy-unmapped']) expect(id, { error: 'customer_not_linked' });

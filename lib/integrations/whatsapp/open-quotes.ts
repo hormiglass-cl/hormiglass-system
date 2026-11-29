@@ -3,6 +3,8 @@ import { readBoundedJson } from './crm-sender';
 import type { receiverConfig } from './server';
 
 type Config = NonNullable<ReturnType<typeof receiverConfig>>;
+// Match the SQL allowlist; for legacy numbers the label must use this row's own UUID.
+const canonicalLabel = /^Cotización COT-(?:[0-9]{4}|[0-9]{4}-[0-9]{3,4}-v[0-9]{1,10})$/;
 
 export async function lookupOpenQuotes(config: Config, contactId: string) {
   const response = await fetch(`${config.url}/rest/v1/rpc/whatsapp_open_quotes`, {
@@ -19,7 +21,7 @@ export async function lookupOpenQuotes(config: Config, contactId: string) {
     if (!row || typeof row !== 'object') throw new Error('invalid_quote');
     const { quote_ref, label, status } = row as Record<string, unknown>;
     if (typeof quote_ref !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quote_ref)
-      || typeof label !== 'string' || !label.startsWith('Cotización ')
+      || typeof label !== 'string' || (!canonicalLabel.test(label) && label !== `Cotización ${quote_ref}`)
       || (status !== 'borrador' && status !== 'enviada')) throw new Error('invalid_quote');
     return { quote_ref, label, status };
   }) };

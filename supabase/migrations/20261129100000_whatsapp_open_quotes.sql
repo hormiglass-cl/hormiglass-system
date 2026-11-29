@@ -24,7 +24,12 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
     WHEN 0 THEN '{"error":"customer_not_linked"}'::jsonb
     WHEN 1 THEN jsonb_build_object('quotes', (
       SELECT coalesce(jsonb_agg(jsonb_build_object(
-        'quote_ref', q.id, 'label', 'Cotización ' || q.numero_cotizacion, 'status', q.estado
+        'quote_ref', q.id,
+        'label', 'Cotización ' || CASE
+          WHEN q.numero_cotizacion ~ '^COT-([0-9]{4}|[0-9]{4}-[0-9]{3,4}-v[0-9]{1,10})$' THEN q.numero_cotizacion
+          ELSE q.id::text
+        END,
+        'status', q.estado
       ) ORDER BY q.numero_cotizacion), '[]'::jsonb)
       FROM public.cotizaciones q
       WHERE q.cliente_id = (SELECT customer_id FROM candidates LIMIT 1)
