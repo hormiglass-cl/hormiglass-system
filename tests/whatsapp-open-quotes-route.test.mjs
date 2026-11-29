@@ -34,7 +34,7 @@ function request(payload = body, { timestamp = String(now), signature, contentTy
       'X-WhatsApp-Signature': signature ?? signed(raw, timestamp) },
   });
 }
-async function check(t, req, status, result, upstream, changeConfig) {
+async function check(t, req, status, result, upstream, changeConfig, customerMode = false) {
   t.mock.method(Date, 'now', () => now * 1000);
   t.mock.method(globalThis, 'fetch', async () => Response.json(upstream ?? { quotes: [quote] }));
   const env = { WHATSAPP_EVENTS_ENABLED: 'true', WHATSAPP_EVENTS_SUPABASE_URL: url,
@@ -52,7 +52,7 @@ async function check(t, req, status, result, upstream, changeConfig) {
   assert.equal(response.headers.get('cache-control'), 'no-store');
   if (calls.length) {
     const [endpoint, options] = calls[0].arguments;
-    assert.equal(endpoint, `${url}/rest/v1/rpc/whatsapp_open_quotes`);
+    assert.equal(endpoint, `${url}/rest/v1/rpc/whatsapp_open_quotes${customerMode ? '_customer_v1' : ''}`);
     assert.equal(options.method, 'POST');
     assert.equal(options.redirect, 'error');
     assert.equal(options.headers.Authorization, `Bearer ${key}`);
@@ -64,6 +64,29 @@ for (const [name, offset] of [['exact bytes and +300s', 300], ['exact bytes and 
   test(`S1/S2/S4: ${name} produce the approved response and no extra fields`, t => check(t,
     request(` { "contact_id": "${contact_id}", "protocol_revision": "1.3" }\n`, { timestamp: String(now + offset) }),
     200, { quotes: [quote] }, { quotes: [{ ...quote, monto_total: 125, pdf_url: 'hidden' }], customer: 'hidden' }));
+}
+const customerBody = { ...body, label_format: 'customer_v1' };
+const customerQuote = { ...quote, label: 'Pastelones para retiro' };
+test('customer_v1: signed opt-in selects only the descriptive RPC and permits a null label', t => {
+  const fallback = { ...quote, quote_ref: '30000000-0000-4000-8000-000000000001', label: null };
+  return check(t, request(customerBody), 200, { quotes: [customerQuote, fallback] },
+    { quotes: [{ ...customerQuote, observations: 'internal' }, fallback] }, false, true);
+});
+test('customer_v1: the signature covers the format selector', t => check(t,
+  request(customerBody, { signature: signed(JSON.stringify(body), now) }), 401, { error: 'unauthorized' }));
+for (const payload of [
+  { ...body, label_format: 'customer_v2' }, { ...body, label_format: null },
+  String.raw`{"protocol_revision":"1.3","contact_id":"wa-prod-contact-30","label_format":"customer_v1","label_\u0066ormat":"customer_v1"}`,
+  String.raw`{"protocol_revision":"1.3","contact_id":"unused","contact_\u0069d":"wa-prod-contact-30"}`,
+]) test('customer_v1: unsupported format or duplicate members cause no lookup', t => check(t,
+  request(payload), 400, { error: 'invalid_request' }));
+for (const label of ['Cotización COT-0042', `Cotización ${quote.quote_ref}`, 'Nota $999', 'Pastelones\n']) {
+  test(`customer_v1: unapproved label format is not returned (${JSON.stringify(label)})`, t => check(t,
+    request(customerBody), 503, { error: 'lookup_unavailable' }, { quotes: [{ ...quote, label }] }, false, true));
+}
+for (const [error, status] of [['ambiguous_customer', 409], ['customer_not_linked', 404]]) {
+  test(`customer_v1: ${error} does not expose quotes`, t => check(t, request(customerBody), status,
+    { error }, { error, quotes: [customerQuote] }, false, true));
 }
 const repeatedSelector = '{"protocol_revision":"1.3","contact_id":"unused-test-id","contact_id":"wa-prod-contact-30"}';
 for (const [name, req] of [

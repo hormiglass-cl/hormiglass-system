@@ -4,7 +4,8 @@ CREATE TABLE public.cotizaciones (
   cliente_id uuid NOT NULL REFERENCES public.clientes(id), oportunidad_id uuid REFERENCES public.oportunidades(id),
   estado text NOT NULL CHECK (estado IN ('borrador','enviada','aprobada','declinada','rechazada')),
   monto_total numeric NOT NULL DEFAULT 999, pdf_url text DEFAULT 'must-not-leak.pdf',
-  comentario_publico text DEFAULT 'must-not-leak'
+  comentario_publico text DEFAULT 'must-not-leak',
+  created_at timestamptz NOT NULL DEFAULT '2026-11-27 12:00:00+00'
 );
 ALTER TABLE public.cotizaciones ENABLE ROW LEVEL SECURITY;
 GRANT SELECT ON public.cotizaciones TO service_role;
@@ -47,3 +48,15 @@ INSERT INTO cotizaciones (id,numero_cotizacion,cliente_id,oportunidad_id,estado)
   ('30000000-0000-4000-8000-000000000003','COT-0045','10000000-0000-4000-8000-000000000001',NULL,'declinada'),
   ('30000000-0000-4000-8000-000000000004','COT-0046','10000000-0000-4000-8000-000000000001',NULL,'rechazada'),
   ('30000000-0000-4000-8000-000000000005','COT-0047','10000000-0000-4000-8000-000000000002','20000000-0000-4000-8000-000000000001','enviada');
+
+CREATE TABLE public.catalogo_productos (id uuid PRIMARY KEY, categoria text NOT NULL CHECK (categoria IN ('producto','servicio','insumo')), activo boolean NOT NULL, nombre text NOT NULL);
+CREATE TABLE public.cotizacion_items (cotizacion_id uuid REFERENCES public.cotizaciones(id), producto_catalogo_id uuid REFERENCES public.catalogo_productos(id), producto text NOT NULL);
+ALTER TABLE public.catalogo_productos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cotizacion_items ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON public.catalogo_productos, public.cotizacion_items TO service_role;
+INSERT INTO public.catalogo_productos VALUES
+  ('40000000-0000-4000-8000-000000000001','producto',true,'Not approved: COT-0042'),
+  ('40000000-0000-4000-8000-000000000002','servicio',true,'Not approved: private PDF');
+INSERT INTO public.cotizacion_items VALUES
+  ('847bea8a-fad7-4e44-a19e-7007a106965f','40000000-0000-4000-8000-000000000001','Do not echo this item text'),
+  ('30000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000002','Do not echo this item text');

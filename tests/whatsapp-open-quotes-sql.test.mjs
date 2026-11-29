@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -10,7 +11,7 @@ const dependencies = ['events_receiver', 'events_v1_1', 'events_v1_2', 'lead_pan
   'conversation_identity', 'handoff_closure', 'contacts_1_3', 'contact_chat_commands', 'contact_opportunity_link'];
 
 test('service RPC: disposable database, no remote connections', async t => {
-  const scratch = mkdtempSync('/tmp/waq-');
+  const scratch = mkdtempSync(join(tmpdir(), 'w-'));
   const data = join(scratch, 'data');
   // The socket directory is fresh, short and private; no TCP and no ambient PG settings.
   const opts = { env: { PATH: process.env.PATH, HOME: scratch, LC_ALL: 'C' }, encoding: 'utf8', timeout: 15000 };
@@ -23,21 +24,22 @@ test('service RPC: disposable database, no remote connections', async t => {
     started = true;
     const files = readdirSync(migrations);
     const base = dependencies.map(name => join(migrations, files.find(file => file.endsWith(`_whatsapp_${name}.sql`))));
-    const feature = files.filter(file => file.endsWith('_whatsapp_open_quotes.sql')).sort().map(file => join(migrations, file));
+    const feature = files.filter(file => /_whatsapp_open_quotes(?:_customer_v1)?\.sql$/.test(file)).sort().map(file => join(migrations, file));
     execFileSync('psql', [...args, '-f', 'tests/fixtures/whatsapp-events-schema.sql', '-c',
       'ALTER TABLE public.oportunidades ADD COLUMN perdida_at timestamptz;'], opts);
     // Base migrations reuse names in pg_temp; each runs in its own session.
     for (const file of [...base,
       'tests/fixtures/whatsapp-open-quotes.sql', ...feature]) execFileSync('psql', [...args, '-f', file], opts);
     const tables = ['clientes', 'oportunidades', 'cotizaciones', 'whatsapp_contacts', 'whatsapp_contact_conversations',
-      'whatsapp_lead_links', 'whatsapp_contact_ownership', 'whatsapp_event_inbox', 'whatsapp_crm_outbox'];
+      'whatsapp_lead_links', 'whatsapp_contact_ownership', 'whatsapp_event_inbox', 'whatsapp_crm_outbox',
+      'cotizacion_items', 'catalogo_productos', 'whatsapp_customer_quote_labels'];
     const snapshot = () => execFileSync('psql', [...args, '-c', tables.map(table =>
       `SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)), '[]'::jsonb) FROM public.${table} r;`).join(' ')], opts);
     const before = snapshot();
-    function call(id, role = 'service_role') {
+    function call(id, role = 'service_role', rpc = 'whatsapp_open_quotes') {
       const { error, status, stdout, stderr } = spawnSync('psql', [...args,
         '-c', `BEGIN READ ONLY; SET LOCAL ROLE ${role};`,
-        '-c', `SELECT public.whatsapp_open_quotes('${id}');`, '-c', 'COMMIT;'], opts);
+        '-c', `SELECT public.${rpc}('${id}');`, '-c', 'COMMIT;'], opts);
       if (error) throw error;
       assert.equal(snapshot(), before, 'quote, customer, identity and integration rows are unchanged');
       return { status, stdout, stderr };
@@ -79,10 +81,55 @@ test('service RPC: disposable database, no remote connections', async t => {
     await t.test('S3: conflicting registered links, including historical or reassigned sales, disclose nothing', () => {
       for (const id of ['conflict', 'conflict-episodes', 'conflict-opportunity']) expect(id, { error: 'ambiguous_customer' });
     });
-    await t.test('S1: anonymous, authenticated and default PUBLIC grants cannot invoke the RPC', () => {
+    const customerRpc = 'whatsapp_open_quotes_customer_v1';
+    const readCustomer = (sql, id = 'wa-prod-contact-30') => {
+      const prefix = sql ? ['-c', sql] : [];
+      const { status, stdout, stderr } = spawnSync('psql', [...args, '-c', 'BEGIN;', ...prefix,
+        '-c', 'SET LOCAL ROLE service_role;', '-c', `SELECT public.${customerRpc}('${id}');`, '-c', 'ROLLBACK;'], opts);
+      assert.equal(snapshot(), before);
+      assert.equal(stderr, '');
+      assert.equal(status, 0);
+      return JSON.parse(stdout);
+    };
+    const labels = (first, second) => ({ quotes: quotes.map((row, index) => ({ ...row, label: index ? second : first })) });
+    const approvals = (first, second) => `INSERT INTO public.whatsapp_customer_quote_labels VALUES
+      ('40000000-0000-4000-8000-000000000001', '${first}'), ('40000000-0000-4000-8000-000000000002', '${second}');`;
+    await t.test('customer_v1: approved labels only, exact projection and same registered identity', () => {
+      assert.deepEqual(readCustomer(), labels(null, null));
+      const seed = approvals('Pastelones', 'Instalación de pastelones');
+      assert.deepEqual(readCustomer(seed), labels('Pastelones', 'Instalación de pastelones'));
+      assert.deepEqual(readCustomer(seed, 'episode-only'), labels('Pastelones', 'Instalación de pastelones'));
+      for (const id of ['conflict', 'conflict-episodes', 'conflict-opportunity']) assert.deepEqual(readCustomer(seed, id), { error: 'ambiguous_customer' });
+      assert.deepEqual(readCustomer(seed, 'missing'), { error: 'customer_not_linked' });
+      assert.deepEqual(readCustomer(seed, 'empty'), { quotes: [] });
+    });
+    await t.test('customer_v1: dates only distinguish repeated safe descriptions; unknown items fail closed', () => {
+      const seed = approvals('Pastelones', 'Pastelones');
+      assert.deepEqual(readCustomer(seed), labels('Pastelones · 27/11/2026', 'Pastelones · 27/11/2026'));
+      assert.deepEqual(readCustomer(`${seed}
+        UPDATE public.cotizaciones SET created_at='2026-11-28 02:30:00+00' WHERE id='${quotes[1].quote_ref}';`),
+      labels('Pastelones · 27/11/2026', 'Pastelones · 27/11/2026'));
+      assert.deepEqual(readCustomer(`${seed}
+        UPDATE public.cotizaciones SET created_at='2026-11-28 12:00:00+00' WHERE id='${quotes[1].quote_ref}';`),
+      labels('Pastelones · 27/11/2026', 'Pastelones · 28/11/2026'));
+      assert.deepEqual(readCustomer(`${seed}
+        INSERT INTO public.cotizacion_items VALUES ('${quotes[1].quote_ref}', NULL, 'Private text');`), labels('Pastelones', null));
+    });
+    await t.test('S1: anonymous, authenticated and default PUBLIC grants cannot invoke either RPC', () => {
       execFileSync('psql', [...args, '-c', 'CREATE ROLE unrelated_client;'], opts);
-      for (const role of ['anon', 'authenticated', 'unrelated_client']) assert.deepEqual(call('wa-prod-contact-30', role),
-        { status: 1, stdout: '', stderr: 'ERROR:  permission denied for function whatsapp_open_quotes\n' });
+      for (const [role, statement] of [
+        ['anon', 'SELECT * FROM public.whatsapp_customer_quote_labels;'],
+        ['authenticated', 'SELECT * FROM public.whatsapp_customer_quote_labels;'],
+        ['service_role', "INSERT INTO public.whatsapp_customer_quote_labels VALUES ('40000000-0000-4000-8000-000000000001', 'Pastelones');"],
+      ]) {
+        const { status, stdout, stderr } = spawnSync('psql', [...args, '-c', `BEGIN; SET LOCAL ROLE ${role};`, '-c', statement], opts);
+        assert.deepEqual({ status, stdout, stderr }, { status: 1, stdout: '', stderr: 'ERROR:  permission denied for table whatsapp_customer_quote_labels\n' });
+        assert.equal(snapshot(), before);
+      }
+      for (const rpc of ['whatsapp_open_quotes', customerRpc]) {
+        for (const role of ['anon', 'authenticated', 'unrelated_client']) assert.deepEqual(call('wa-prod-contact-30', role, rpc),
+          { status: 1, stdout: '', stderr: `ERROR:  permission denied for function ${rpc}\n` });
+      }
     });
   } finally {
     if (started) execFileSync('pg_ctl', ['-D', data, '-m', 'immediate', '-w', 'stop'], opts);
