@@ -72,6 +72,9 @@ BEGIN
   IF code IS NOT NULL AND code !~ '^[a-z][a-z0-9_]{0,63}$' THEN code := NULL; END IF;
   IF p_result ? 'event_id' AND p_result->>'event_id' IS DISTINCT FROM w.event_id THEN
     next_status := 'blocked'; code := 'invalid_response';
+  ELSIF code='invalid_response' THEN
+    -- The transport recognized neither availability nor a valid version-gap reply.
+    next_status := 'blocked';
   ELSIF p_http_status=200 THEN
     IF reply IN ('applied','duplicate') OR (reply='ignored_stale' AND (w.type='opportunity.quote_sent' OR w.delivered_at IS NOT NULL)) THEN
       next_status := 'delivered'; code := NULL;

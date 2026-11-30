@@ -135,7 +135,7 @@ test('WhatsApp lifecycle: local Unix socket only, real prerequisite migrations',
     });
     const readHead = () => JSON.parse(db.sql(service(head)));
     const call = (name, args) => JSON.parse(db.sql(service(jsonCall(name, args))));
-    const claim = item => call('claim', `'${opportunity}','${item.event_id}'`);
+    const claim = item => call('claim', `'${item.opportunity_id}','${item.event_id}'`);
     const settle = (lease, status, result) => call('result', `'${lease.event_id}','${lease.claim_token}',${status},'${JSON.stringify(result)}'`);
     await t.test('service lifecycle RPCs cannot be called by a browser; even service cannot change flags/bytes directly', () => {
       assert.deepEqual(db.raw(auth(head)), denied('permission denied for function whatsapp_lifecycle_head'));
@@ -262,6 +262,15 @@ test('WhatsApp lifecycle: local Unix socket only, real prerequisite migrations',
       assert.deepEqual(db.raw(service(lead('new-lead','new-lead',2))), denied('event_conflict'));
       assert.equal(db.sql('SELECT string_agg(external_lead_id||\':\'||revision,\',\' ORDER BY revision) FROM public.whatsapp_lead_links;'), `crm-${opportunity}:0,new-lead:1`);
       assert.equal(db.sql('SELECT count(*) FROM public.whatsapp_event_inbox;'), '1');
+    });
+    await t.test('S4/S6: an unrecognized bot 503 fences the stream instead of retrying it as availability', () => {
+      const id = db.sql("SELECT opportunity_id FROM public.whatsapp_lead_links WHERE external_lead_id='new-lead';");
+      const head = JSON.parse(db.sql(service(jsonCall('head', `'${id}'`))));
+      const row = settle(claim(head), 503, { error: 'invalid_response' });
+      assert.equal(row.status, 'blocked');
+      assert.equal(row.http_status, 503);
+      assert.equal(row.error_code, 'invalid_response');
+      assert.equal(claim(head), null);
     });
     await t.test('S3: a competing active opportunity blocks reopen; a closed replacement does not consume the original link', () => {
       const newId = db.sql("SELECT opportunity_id FROM public.whatsapp_lead_links WHERE external_lead_id='new-lead';");
