@@ -7,7 +7,7 @@ export type LifecycleRpc = (name: 'reopen_context' | 'reopen_prechecked' | 'enab
 
 const refused = new Set([
   'forbidden', 'contact_mismatch', 'identity_conflict', 'invalid_seller', 'not_reopenable',
-  'whatsapp_lifecycle_disabled', 'reconciliation_required', 'recovery_reason_required', 'stale_claim',
+  'whatsapp_lifecycle_disabled', 'reconciliation_required', 'recovery_reason_required', 'stale_claim', 'stale_recovery',
 ]);
 
 export function lifecycleRpc(config: { url: string; key: string }): LifecycleRpc {

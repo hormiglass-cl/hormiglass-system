@@ -1,9 +1,13 @@
 BEGIN;
 
+ALTER TABLE public.whatsapp_lifecycle_outbox ADD COLUMN blocked_attempt_id uuid,
+  ADD CHECK ((status='blocked') = (blocked_attempt_id IS NOT NULL));
+
 CREATE TABLE public.whatsapp_lifecycle_recovery (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   event_id text NOT NULL REFERENCES public.whatsapp_lifecycle_outbox(event_id),
   actor_id uuid NOT NULL,
+  blocked_attempt_id uuid NOT NULL,
   error_code text NOT NULL CHECK (error_code IN ('identity_conflict','invalid_seller')),
   reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 500),
   authorized_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -24,7 +28,7 @@ CREATE FUNCTION public.whatsapp_lifecycle_record(w public.whatsapp_lifecycle_out
 LANGUAGE sql VOLATILE SET search_path=pg_catalog,pg_temp AS $$
   SELECT jsonb_build_object('event_id',w.event_id,'opportunity_id',w.opportunity_id,
     'opportunity_version',w.opportunity_version,'type',w.type,'body',w.body,'status',w.status,
-    'lease_until',w.lease_until,'http_status',w.last_http_status,'error_code',w.error_code,
+    'lease_until',w.lease_until,'blocked_attempt_id',w.blocked_attempt_id,'http_status',w.last_http_status,'error_code',w.error_code,
     'expected_opportunity_version',w.expected_opportunity_version,
     'link_confirmed',public.whatsapp_lifecycle_link_confirmed(w.opportunity_id))
 $$;
@@ -106,6 +110,7 @@ BEGIN
     next_status := 'blocked'; code := coalesce(code,'invalid_response');
   END IF;
   UPDATE public.whatsapp_lifecycle_outbox SET status=next_status,claim_token=NULL,lease_until=NULL,
+    blocked_attempt_id=CASE WHEN next_status='blocked' THEN w.claim_token ELSE NULL END,
     delivered_at=CASE WHEN next_status='delivered' THEN clock_timestamp() ELSE delivered_at END,
     last_http_status=p_http_status,error_code=code,expected_opportunity_version=expected
     WHERE event_id=w.event_id RETURNING * INTO w;
@@ -114,7 +119,7 @@ END $$;
 
 -- Only succeed after fresh affirmative bot precheck for the immutable body tuple. The server
 -- validates the signed interaction and passes the authenticated admin's auth subject, not JSON input.
-CREATE FUNCTION public.whatsapp_lifecycle_recover_prechecked(p_actor_auth_id uuid,p_event_id text,p_reason text) RETURNS jsonb
+CREATE FUNCTION public.whatsapp_lifecycle_recover_prechecked(p_actor_auth_id uuid,p_event_id text,p_blocked_attempt_id uuid,p_reason text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE w public.whatsapp_lifecycle_outbox; oid uuid; o public.oportunidades; actor uuid;
 BEGIN
@@ -132,6 +137,7 @@ BEGIN
   IF NOT FOUND OR w.event_id IS DISTINCT FROM p_event_id OR w.type<>'opportunity.reopened' OR w.status<>'blocked'
     OR NOT coalesce((w.last_http_status=409 AND w.error_code='identity_conflict')
       OR (w.last_http_status=422 AND w.error_code='invalid_seller'), false) THEN RAISE EXCEPTION 'reconciliation_required'; END IF;
+  IF w.blocked_attempt_id IS DISTINCT FROM p_blocked_attempt_id THEN RAISE EXCEPTION 'stale_recovery'; END IF;
   IF o.id IS NULL OR public.whatsapp_lifecycle_contact(o.id) IS DISTINCT FROM w.contact_id THEN
     RAISE EXCEPTION 'contact_mismatch';
   END IF;
@@ -139,16 +145,17 @@ BEGIN
   IF o.asignado_a IS DISTINCT FROM w.crm_seller_id THEN RAISE EXCEPTION 'invalid_seller'; END IF;
   PERFORM 1 FROM public.usuarios WHERE id=w.crm_seller_id AND activo AND rol IN ('user','admin') FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'invalid_seller'; END IF;
-  INSERT INTO public.whatsapp_lifecycle_recovery(event_id,actor_id,error_code,reason)
-    VALUES(w.event_id,actor,w.error_code,btrim(p_reason));
-  UPDATE public.whatsapp_lifecycle_outbox SET status='pending' WHERE event_id=w.event_id RETURNING * INTO w;
+  INSERT INTO public.whatsapp_lifecycle_recovery(event_id,actor_id,blocked_attempt_id,error_code,reason)
+    VALUES(w.event_id,actor,w.blocked_attempt_id,w.error_code,btrim(p_reason));
+  UPDATE public.whatsapp_lifecycle_outbox SET status='pending',blocked_attempt_id=NULL
+    WHERE event_id=w.event_id RETURNING * INTO w;
   RETURN public.whatsapp_lifecycle_record(w);
 END $$;
 
 REVOKE ALL ON FUNCTION public.whatsapp_lifecycle_link_confirmed(uuid),public.whatsapp_lifecycle_record(public.whatsapp_lifecycle_outbox),
   public.whatsapp_lifecycle_head(uuid),public.whatsapp_lifecycle_claim(uuid,text),public.whatsapp_lifecycle_result(text,uuid,integer,jsonb),
-  public.whatsapp_lifecycle_recover_prechecked(uuid,text,text) FROM PUBLIC,anon,authenticated,service_role;
+  public.whatsapp_lifecycle_recover_prechecked(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.whatsapp_lifecycle_head(uuid),public.whatsapp_lifecycle_claim(uuid,text),
-  public.whatsapp_lifecycle_result(text,uuid,integer,jsonb),public.whatsapp_lifecycle_recover_prechecked(uuid,text,text) TO service_role;
+  public.whatsapp_lifecycle_result(text,uuid,integer,jsonb),public.whatsapp_lifecycle_recover_prechecked(uuid,text,uuid,text) TO service_role;
 
 COMMIT;

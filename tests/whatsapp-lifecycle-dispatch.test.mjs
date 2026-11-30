@@ -14,7 +14,7 @@ const body = JSON.stringify({ type: 'opportunity.reopened', event_id: event, dat
 }}, null, 2) + '\r\n';
 const head = { event_id: event, opportunity_id: opportunity, opportunity_version: 3, type: 'opportunity.reopened',
   body, status: 'pending', link_confirmed: true };
-const blocked = { ...head, status: 'blocked', http_status: 409, error_code: 'identity_conflict' };
+const blocked = { ...head, status: 'blocked', http_status: 409, error_code: 'identity_conflict', blocked_attempt_id: token };
 const claim = { ...head, status: 'sending', claim_token: token };
 
 function harness(overrides = {}, decision = { kind: 'eligible' }, sent = { kind: 'accepted', disposition: 'applied' }) {
@@ -61,7 +61,7 @@ test('S6: recovery checks the immutable blocked tuple, audits the explicit reaso
   assert.deepEqual(h.calls, [
     ['head', { p_opportunity_id: opportunity }],
     ['precheck', { contactId: contact, opportunityId: opportunity, sellerId: seller }],
-    ['recover_prechecked', { p_actor_auth_id: actor, p_event_id: event, p_reason: 'Conflict resolved' }],
+    ['recover_prechecked', { p_actor_auth_id: actor, p_event_id: event, p_blocked_attempt_id: token, p_reason: 'Conflict resolved' }],
   ]);
   for (const [candidate, decision] of [[head, { kind: 'eligible' }], [{ ...blocked, error_code: 'contact_mismatch' }, { kind: 'eligible' }], [blocked, { kind: 'ineligible', reason: 'invalid_seller' }]]) {
     const refused = harness({ head: candidate }, decision);

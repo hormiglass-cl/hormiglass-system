@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 const respond = (body: object, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 const refused: Record<string, number> = {
   forbidden: 403, contact_mismatch: 422, identity_conflict: 409, invalid_seller: 422, not_reopenable: 409,
-  reconciliation_required: 409, whatsapp_lifecycle_disabled: 409, whatsapp_lifecycle_retry: 409, recovery_reason_required: 400,
+  reconciliation_required: 409, whatsapp_lifecycle_disabled: 409, whatsapp_lifecycle_retry: 409, recovery_reason_required: 400, stale_recovery: 409,
 };
 
 export async function POST(request: Request) {

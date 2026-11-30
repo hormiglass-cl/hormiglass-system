@@ -227,11 +227,13 @@ test('WhatsApp lifecycle: local Unix socket only, real prerequisite migrations',
       const item = readHead();
       const lease = claim(item);
       assert.equal(claim(item), null);
-      assert.equal(settle(lease, 409, { error: 'identity_conflict' }).status, 'blocked');
+      const rejection = settle(lease, 422, { error: 'invalid_seller' });
+      assert.equal(rejection.status, 'blocked');
       db.sql(auth(`UPDATE public.oportunidades SET estado_pipeline='entregada' ${where};`));
       assert.equal(readHead().event_id, item.event_id);
       assert.equal(claim(item), null);
-      const recover = (who, why = 'Conflict legitimately cleared') => jsonCall('recover_prechecked', `'${who}','${item.event_id}','${why}'`);
+      const recover = (who, blocked = rejection) => jsonCall('recover_prechecked',
+        `'${who}','${item.event_id}','${blocked.blocked_attempt_id}','Conflict legitimately cleared'`);
       assert.deepEqual(db.raw(service(recover(actor))), denied('forbidden'));
       db.sql(service(recover(admin)));
       const retry = claim(readHead());
@@ -239,9 +241,21 @@ test('WhatsApp lifecycle: local Unix socket only, real prerequisite migrations',
       assert.equal(retry.event_id, item.event_id);
       assert.notEqual(retry.claim_token, lease.claim_token);
       assert.deepEqual(db.raw(service(jsonCall('result', `'${lease.event_id}','${lease.claim_token}',200,'{"result":"applied"}'`))), denied('stale_claim'));
-      assert.equal(settle(retry, 200, { result: 'applied' }).status, 'delivered');
-      assert.equal(db.sql("SELECT actor_id||':'||error_code||':'||reason FROM public.whatsapp_lifecycle_recovery;"),
-        '10000000-0000-4000-8000-000000000003:identity_conflict:Conflict legitimately cleared');
+      const newerRejection = settle(retry, 409, { error: 'identity_conflict' });
+      assert.equal(newerRejection.status, 'blocked');
+      const audit = () => db.sql("SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY authorized_at),'[]') FROM public.whatsapp_lifecycle_recovery r;");
+      const before = { row: readHead(), audit: audit() };
+      assert.deepEqual(db.raw(service(recover(admin))), denied('stale_recovery'));
+      assert.deepEqual({ row: readHead(), audit: audit() }, before);
+      assert.equal(claim(readHead()), null);
+      db.sql(service(recover(admin, newerRejection)));
+      const fresh = claim(readHead());
+      assert.equal(fresh.body, item.body);
+      assert.equal(settle(fresh, 200, { result: 'applied' }).status, 'delivered');
+      assert.deepEqual(JSON.parse(audit()).map(({ actor_id, error_code }) => [actor_id, error_code]), [
+        ['10000000-0000-4000-8000-000000000003', 'invalid_seller'],
+        ['10000000-0000-4000-8000-000000000003', 'identity_conflict'],
+      ]);
       const closure = JSON.parse(readHead().body);
       assert.equal(closure.data.outcome, 'won');
       assert.equal(closure.data.opportunity_version, 5);
@@ -297,8 +311,9 @@ test('WhatsApp lifecycle: local Unix socket only, real prerequisite migrations',
       const second = call('claim', `'${original}','${originalHead.event_id}'`);
       assert.equal(second.body, first.body);
       assert.notEqual(second.claim_token, first.claim_token);
-      assert.equal(settle(second, 422, { error: 'invalid_seller' }).status, 'blocked');
-      const recover = jsonCall('recover_prechecked', `'${admin}','${first.event_id}','Original mapping restored'`);
+      const blocked = settle(second, 422, { error: 'invalid_seller' });
+      assert.equal(blocked.status, 'blocked');
+      const recover = jsonCall('recover_prechecked', `'${admin}','${first.event_id}','${blocked.blocked_attempt_id}','Original mapping restored'`);
       db.sql(`UPDATE public.oportunidades SET asignado_a='10000000-0000-4000-8000-000000000004' WHERE id='${original}';`);
       assert.deepEqual(db.raw(service(recover)), denied('invalid_seller'));
       db.sql(`UPDATE public.oportunidades SET asignado_a='${seller}' WHERE id='${original}';`);

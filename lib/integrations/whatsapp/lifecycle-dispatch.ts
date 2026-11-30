@@ -56,7 +56,7 @@ export async function recoverLifecycleHead(input: { actor: string; opportunity: 
   if (!selection.ok) return { kind: 'refused', code: selection.code };
   const row = object(selection.data);
   if (!row || row.event_id !== input.event || row.opportunity_id !== input.opportunity || row.status !== 'blocked' ||
-      row.type !== 'opportunity.reopened' || typeof row.body !== 'string' || !(
+      row.type !== 'opportunity.reopened' || typeof row.body !== 'string' || typeof row.blocked_attempt_id !== 'string' || !(
         (row.http_status === 409 && row.error_code === 'identity_conflict') ||
         (row.http_status === 422 && row.error_code === 'invalid_seller')
       )) return { kind: 'refused', code: 'reconciliation_required' };
@@ -71,7 +71,9 @@ export async function recoverLifecycleHead(input: { actor: string; opportunity: 
   if (decision.kind !== 'eligible') {
     return { kind: 'refused', code: decision.kind === 'ineligible' ? decision.reason : 'precheck_unavailable' };
   }
-  const save = await deps.rpc('recover_prechecked', { p_actor_auth_id: input.actor, p_event_id: input.event, p_reason: input.reason });
+  const save = await deps.rpc('recover_prechecked', {
+    p_actor_auth_id: input.actor, p_event_id: input.event, p_blocked_attempt_id: row.blocked_attempt_id, p_reason: input.reason,
+  });
   if (!save.ok) return { kind: 'refused', code: save.code };
   const updated = object(save.data);
   return updated?.event_id === input.event && updated.body === row.body && updated.status === 'pending'
