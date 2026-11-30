@@ -716,6 +716,40 @@ describe('grouped contact inbox', () => {
       { action: 'resolve', opportunity_id: 'sale-dos', conversation_id: 'group-later', expected_handoff_id: 'case-replacement' }]);
     assert.deepEqual(posts, []);
   });
+  test('existing opportunity: choose an episode and sale, send one link and show the event receipt', { timeout: 30000 }, async t => {
+    const open = await openInbox();
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 });
+    await showContacts(page);
+    await row('Solo ficha').click();
+    await page.evaluate(() => {
+      const contact = window.inboxFixture.contactRows.find(row => row.contact_id === 'upsert');
+      contact.episode_ids = ['choice-uno', 'choice-dos'];
+      contact.opportunity_link.can_create = true;
+      window.dispatchEvent(new Event('focus'));
+    });
+    const requests = [];
+    const opportunity_id = '92000000-0000-4000-8000-000000000099';
+    await page.route('**/api/integrations/whatsapp/contact-opportunity', async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (body.action === 'link_candidates') return route.fulfill({ json: { opportunities: [{ opportunity_id, code: 'OP-EXISTING', title: 'Venta existente' }] } });
+      return route.fulfill({ json: { opportunity_id, event_id: 'crm-existing-proof', notice: { status: 'applied', http_status: 200 }, bot_result: 'applied' } });
+    });
+    await card.getByRole('button', { name: 'Vincular oportunidad existente' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Vincular oportunidad existente' });
+    const submit = dialog.getByRole('button', { name: 'Confirmar vínculo' });
+    await check(submit).toBeDisabled();
+    assert.deepEqual(requests, []);
+    await dialog.getByLabel('Conversación de WhatsApp').selectOption('choice-dos');
+    await dialog.getByLabel('Oportunidad existente').selectOption(opportunity_id);
+    await submit.click();
+    await check(card.getByRole('status').filter({ hasText: 'crm-existing-proof' })).toContainText('200 applied');
+    assert.deepEqual(requests, [
+      { action: 'link_candidates', contact_id: 'upsert', conversation_id: 'choice-dos' },
+      { action: 'link_existing', contact_id: 'upsert', conversation_id: 'choice-dos', opportunity_id },
+    ]);
+    assert.deepEqual(posts, []);
+  });
   test('S3d.2: creation needs a real episode and an explicit choice if there are two', { timeout: 30000 }, async t => {
     const open = await openInbox();
     const { page, row, card, posts } = await open(t, { width: 1440, height: 900 });

@@ -3,10 +3,8 @@ import { sendCrmEvent } from '../../../../../lib/integrations/whatsapp/crm-sende
 import { parseContactOpportunityRequest, type LinkNotice } from '../../../../../lib/integrations/whatsapp/contact-opportunity';
 import { crmCommandsConfig, recordCommandResult } from '../../../../../lib/integrations/whatsapp/server';
 
-// 1.3 «Crear oportunidad» from a customer's conversation. One user-session RPC creates the
-// opportunity, links the conversation and stores the exact contact.opportunity_linked bytes; then the
-// bot is told and its answer recorded. The opportunity stands whatever the bot answers; a notice that
-// did not reach it is resent (same event and bytes) with action «resend».
+// A user-session RPC stores the link and its immutable contact.opportunity_linked notice before
+// dispatch. Candidate listing has no dispatch; explicit resend uses the original event and bytes.
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 const refused: Record<string, number> = {
@@ -25,7 +23,13 @@ export async function POST(request: Request) {
   if (!parsed) return failure(400, 'invalid_request');
 
   const supabase = await createClient();
-  const { data, error } = parsed.action === 'create'
+  const episode = (parsed.action === 'link_candidates' || parsed.action === 'link_existing')
+    ? { p_contact_id: parsed.contactId, p_conversation_id: parsed.conversationId } : null;
+  const { data, error } = parsed.action === 'link_candidates'
+    ? await supabase.rpc('whatsapp_existing_opportunity_candidates', episode!)
+    : parsed.action === 'link_existing'
+    ? await supabase.rpc('whatsapp_existing_opportunity_link', { ...episode, p_opportunity_id: parsed.opportunityId })
+    : parsed.action === 'create'
     ? await supabase.rpc('whatsapp_contact_opportunity_create', {
       p_conversation_id: parsed.conversationId, p_title: parsed.title, p_sale_type: parsed.saleType,
       p_modality: parsed.modality, p_due_date: parsed.dueDate,
@@ -36,6 +40,15 @@ export async function POST(request: Request) {
     const code = error.code === '42501' ? 'forbidden' : error.code === 'P0001' && Object.hasOwn(refused, error.message) ? error.message : null;
     return code ? failure(refused[code], code) : failure(500, 'command_failed');
   }
+  if (parsed.action === 'link_candidates') {
+    if (!Array.isArray(data)) return failure(500, 'command_failed');
+    const opportunities = [];
+    for (const entry of data) {
+      if (!entry || typeof entry.opportunity_id !== 'string' || typeof entry.code !== 'string' || typeof entry.title !== 'string') return failure(500, 'command_failed');
+      opportunities.push({ opportunity_id: entry.opportunity_id, code: entry.code, title: entry.title });
+    }
+    return Response.json({ opportunities }, { headers: { 'Cache-Control': 'no-store' } });
+  }
   if (!data || typeof data.opportunity_id !== 'string' || typeof data.event_id !== 'string' || typeof data.body !== 'string') return failure(500, 'command_failed');
 
   const sent = await sendCrmEvent({ url: config.bot.url, secret: config.bot.secret, body: data.body });
@@ -44,6 +57,10 @@ export async function POST(request: Request) {
   const notice: LinkNotice = outcome
     ? { status: outcome.status, http_status: outcome.http_status, error_code: outcome.error_code }
     : { status: 'unrecorded', http_status: null, error_code: 'result_unrecorded' };
-  const created = parsed.action === 'create' && typeof data.code === 'string' ? { code: data.code } : {};
+  const botResult = sent.response?.result;
+  const created = parsed.action === 'link_existing' ? {
+    event_id: data.event_id,
+    bot_result: notice.status === 'applied' && notice.http_status === 200 && (botResult === 'applied' || botResult === 'duplicate') ? botResult : null,
+  } : parsed.action === 'create' && typeof data.code === 'string' ? { code: data.code } : {};
   return Response.json({ opportunity_id: data.opportunity_id, ...created, notice }, { headers: { 'Cache-Control': 'no-store' } });
 }

@@ -134,6 +134,49 @@ test('S3c: resend reuses the stored event and maps its refusals', async () => {
   }
 });
 
+const existingLink = { action: 'link_existing', contact_id: 'wa:1', conversation_id: 'wa-chat:1', opportunity_id: op };
+const listCandidates = { action: 'link_candidates', contact_id: 'wa:1', conversation_id: 'wa-chat:1' };
+
+test('existing opportunity: a scoped picker reads without dispatching anything', async () => {
+  configure();
+  const opportunities = [{ opportunity_id: op, code: 'OP-42', title: 'Existing sale' }];
+  const s = stubs({ rpc: () => ({ data: opportunities }), bot: () => { throw new Error('unexpected dispatch'); } });
+  const answer = await post(listCandidates);
+  assert.equal(answer.status, 200);
+  assert.deepEqual(await answer.json(), { opportunities });
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_existing_opportunity_candidates', args: { p_contact_id: 'wa:1', p_conversation_id: 'wa-chat:1' } }]);
+  assert.equal(s.fetches.length, 0);
+});
+
+test('existing opportunity: link uses exactly the selected IDs and returns the actual persisted dispatch receipt', async () => {
+  configure();
+  const s = stubs({ rpc: () => created, bot: () => reply(200, { result: 'applied' }) });
+  const answer = await post(existingLink);
+  assert.equal(answer.status, 200);
+  assert.deepEqual(await answer.json(), { opportunity_id: op, event_id: 'crm-1', bot_result: 'applied',
+    notice: { status: 'applied', http_status: 200, error_code: null } });
+  assert.deepEqual(s.rpcCalls, [{ name: 'whatsapp_existing_opportunity_link', args: { p_contact_id: 'wa:1', p_conversation_id: 'wa-chat:1', p_opportunity_id: op } }]);
+  assert.equal(s.fetches.length, 2);
+  assert.equal(s.fetches[0].init.body, body);
+  assert.deepEqual(JSON.parse(s.fetches[1].init.body), { p_event_id: 'crm-1', p_http_status: 200, p_response: { result: 'applied' }, p_attempts: 1 });
+});
+
+test('existing opportunity: incomplete selection and stale or conflicting links never dispatch', async () => {
+  configure();
+  const s = stubs({ rpc: () => ({ error: { code: 'P0001', message: 'opportunity_exists' } }), bot: () => { throw new Error('unexpected dispatch'); } });
+  for (const payload of [{ ...existingLink, contact_id: undefined }, { ...existingLink, opportunity_id: 'invalid' }, { ...listCandidates, opportunity_id: op }]) {
+    const answer = await post(payload);
+    assert.equal(answer.status, 400);
+    assert.deepEqual(await answer.json(), { error: 'invalid_request' });
+  }
+  assert.equal(s.rpcCalls.length, 0);
+  const answer = await post(existingLink);
+  assert.equal(answer.status, 409);
+  assert.deepEqual(await answer.json(), { error: 'opportunity_exists' });
+  assert.equal(s.rpcCalls.length, 1);
+  assert.equal(s.fetches.length, 0);
+});
+
 test('S3c: a 1.3 lead.qualified may carry the crm_opportunity_id, except a closed historical lead', () => {
   const lead = data => ({ schema_version: 1, protocol_revision: '1.3', event_id: 'e1', contact_id: 'wa:1', conversation_id: 'wa-chat:1', type: 'lead.qualified',
     data: { lead_id: 'l1', revision: 1, phone: '+56911111111', name: 'N', title: 'T', requirement: 'R', crm_seller_id: op, ...data } });

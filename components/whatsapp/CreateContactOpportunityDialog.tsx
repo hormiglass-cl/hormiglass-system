@@ -127,6 +127,7 @@ export function LinkNoticeStatus({ opportunityId, notice, onRefresh }: { opportu
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const { status, error_code: code } = notice;
+  const action = notice.source === 'existing' ? 'vinculada' : 'creada';
 
   async function resend() {
     setSending(true);
@@ -137,14 +138,14 @@ export function LinkNoticeStatus({ opportunityId, notice, onRefresh }: { opportu
     if (result.ok || result.error === 'nothing_to_resend') onRefresh();
   }
 
-  if (status === 'applied') return <p role="status" className="mx-4 mb-4 rounded-control border border-line bg-success-soft p-3 text-sm">Oportunidad creada. El asistente fue avisado.</p>;
+  if (status === 'applied') return <p role="status" className="mx-4 mb-4 rounded-control border border-line bg-success-soft p-3 text-sm">Oportunidad {action}. El asistente fue avisado.</p>;
   if (status === 'rejected' || status === 'ignored_stale') {
     return <p role="status" className="mx-4 mb-4 rounded-control border border-danger-line bg-danger-soft p-3 text-sm text-danger">
-      Oportunidad creada, pero el asistente rechazó el aviso{code ? ` (${code})` : ''}.
+      Oportunidad {action}, pero el asistente rechazó el aviso{code ? ` (${code})` : ''}.
     </p>;
   }
   return <div role="status" className="mx-4 mb-4 space-y-2 rounded-control border border-line bg-surface-muted p-3 text-sm">
-    <p>Oportunidad creada, pero el asistente todavía no confirmó el aviso.</p>
+    <p>Oportunidad {action}, pero el asistente todavía no confirmó el aviso.</p>
     <Button size="sm" onClick={resend} disabled={sending}>{sending ? 'Reintentando…' : 'Reintentar aviso'}</Button>
     {error && <p className="text-danger">{error}</p>}
   </div>;

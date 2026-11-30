@@ -156,12 +156,12 @@ createRoot(document.getElementById('inbox')).render(<RealConversations onDemo={(
   await check(card.getByText('El asistente fue avisado.', { exact: false })).toHaveCount(0);
   resendResult = 'applied';
   await retry.click();
-  await check(card.getByText('El asistente fue avisado.', { exact: false })).toBeVisible();
+  await check(card.getByText('Oportunidad creada. El asistente fue avisado.', { exact: true })).toBeVisible();
   await check(retry).toHaveCount(0);
   rows[0].opportunity_link.notice = notice('rejected', 409, 'identity_conflict');
   await page.reload();
   await openCard();
-  await check(card.getByText('el asistente rechazó el aviso (identity_conflict)', { exact: false })).toBeVisible();
+  await check(card.getByText('Oportunidad creada, pero el asistente rechazó el aviso (identity_conflict).', { exact: true })).toBeVisible();
   await check(card.getByText('El asistente fue avisado.', { exact: false })).toHaveCount(0);
   await check(retry).toHaveCount(0);
   assert.deepEqual(posts, [

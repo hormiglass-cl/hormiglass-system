@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { execFileSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const run = promisify(execFile);
 test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent deliveries', async t => {
-  const scratch = mkdtempSync('/tmp/wa-pg-');
+  const scratch = mkdtempSync(join(tmpdir(), 'w-'));
   const data = join(scratch, 'data'); const port = '5432';
   // Unique Unix socket directory, TCP disabled. Never use ambient PG connection variables.
   const env = { PATH: process.env.PATH, HOME: scratch, LANG: 'C', LC_ALL: 'C' };
@@ -787,6 +788,90 @@ test('S4/S5/S6/S7: service RPC transactions, grants, identities and concurrent d
     execFileSync('psql', [...args, '-At', '-c', query(ownership('final-release', 'ownership.released', 23))], opts);
     const replay = JSON.parse(execFileSync('psql', [...args, '-At', '-c', query(taken)], opts).trim().split('\n').at(-1));
     assert.deepEqual(replay, original, 'original human result is immutable after later bot release');
+    await t.test('existing-opportunity action: scoped candidate, atomic immutable link, retry and no duplicate on qualification', async () => {
+      const migration = resolve('supabase/migrations/20261130100000_whatsapp_link_existing_opportunity.sql');
+      execFileSync('psql', [...args, '-f', migration], opts);
+      const customer = '75000000-0000-4000-8000-000000000099';
+      const id = '92000000-0000-4000-8000-000000000099';
+      const contact = 'existing-link-test';
+      const episode = 'existing-link-episode';
+      q(`INSERT INTO clientes(id,nombre,rut,telefono) VALUES ('${customer}','Manual customer','RUT-existing-link','+56966660099');
+        INSERT INTO oportunidades(id,codigo,titulo,cliente_id,asignado_a,estado_pipeline,origen)
+          VALUES ('${id}','OP-EXISTING','Existing sale','${customer}','${seller2}','nueva','Manual');
+        INSERT INTO whatsapp_contacts(contact_id,phone,customer_id) VALUES ('${contact}','+56966660099','${customer}');
+        INSERT INTO whatsapp_contact_conversations(conversation_id,contact_id) VALUES ('${episode}','${contact}');`);
+      const candidates = `SELECT whatsapp_existing_opportunity_candidates('${contact}','${episode}');`;
+      const link = (who = contact, where = episode) => `SELECT whatsapp_existing_opportunity_link('${who}','${where}','${id}');`;
+      const initial = fullSnapshot();
+      assert.deepEqual(ok(await call(candidates)), [{ opportunity_id: id, code: 'OP-EXISTING', title: 'Existing sale' }]);
+      assert.deepEqual(ok(await call(candidates, 'authenticated', 1)), []);
+      reject(await call(link(), 'authenticated', 1), 'forbidden');
+      reject(await call(link(), 'anon'), 'permission denied for function whatsapp_existing_opportunity_link');
+      reject(await call(link('another-test-contact')), 'contact_not_linked');
+      reject(await call(link(contact, 'unknown-test-episode')), 'contact_not_linked');
+      reject(await call(`SELECT whatsapp_existing_opportunity_link('${contact}','${episode}','${known.opportunity_id}');`), 'forbidden');
+      const closed = await call(`UPDATE oportunidades SET estado_pipeline='entregada' WHERE id='${id}'; SET LOCAL ROLE authenticated; ${link()}`, 'postgres', 2, true);
+      reject(closed, 'opportunity_exists');
+      assert.deepEqual(fullSnapshot(), initial);
+      const attempts = await Promise.all([call(link()), call(link())]);
+      const successes = attempts.filter(result => result.code === 0);
+      assert.equal(successes.length, 1);
+      reject(attempts.find(result => result.code !== 0), 'opportunity_exists');
+      const event = ok(successes[0]);
+      assert.match(event.event_id, /^crm-[a-f0-9-]{36}$/);
+      assert.deepEqual(JSON.parse(event.body).data, { contact_id: contact, crm_opportunity_id: id, crm_seller_id: seller2 });
+      assert.equal(JSON.parse(event.body).type, 'contact.opportunity_linked');
+      const withLink = fullSnapshot();
+      assert.deepEqual(withLink.oportunidades, initial.oportunidades);
+      assert.deepEqual(withLink.clientes, initial.clientes);
+      assert.deepEqual(withLink.whatsapp_contacts, initial.whatsapp_contacts);
+      assert.deepEqual(withLink.whatsapp_contact_conversations, initial.whatsapp_contact_conversations);
+      assert.deepEqual(withLink.whatsapp_handoffs, initial.whatsapp_handoffs);
+      assert.equal(withLink.whatsapp_lead_links.length, initial.whatsapp_lead_links.length + 1);
+      assert.equal(withLink.whatsapp_crm_outbox.length, initial.whatsapp_crm_outbox.length + 1);
+      assert.equal(withLink.whatsapp_crm_outbox.find(row => row.event_id === event.event_id).body, event.body);
+      assert.equal(ok(await linkedResult(event, 503, { error: 'unavailable' })).status, 'retryable');
+      const beforeRetry = fullSnapshot();
+      reject(await call(notice(id), 'authenticated', 1), 'forbidden');
+      assert.deepEqual(fullSnapshot(), beforeRetry);
+      assert.deepEqual(ok(await call(notice(id))), { opportunity_id: id, event_id: event.event_id, body: event.body, reused: true });
+      assert.equal(ok(await linkedResult(event, 200, { result: 'applied' })).status, 'applied');
+      const linkedRow = ok(await call('SELECT whatsapp_conversations();')).find(row => row.opportunity_id === id);
+      assert.deepEqual(linkedRow.opportunity_link.notice, { status: 'applied', http_status: 200, error_code: null, source: 'existing' });
+      const qualification = { schema_version: 1, protocol_revision: '1.3', event_id: 'existing-link-qualification', type: 'lead.qualified',
+        contact_id: contact, conversation_id: episode, data: { lead_id: 'existing-link-qualification', revision: 1,
+          phone: '+56966660099', name: 'Bot name', title: 'Bot title', requirement: 'Glass', crm_seller_id: seller2, crm_opportunity_id: id } };
+      assert.deepEqual(ok(await receive(qualification)), { event_id: qualification.event_id, crm_customer_id: customer, crm_opportunity_id: id, status: 'updated' });
+      assert.equal(fullSnapshot().oportunidades.length, initial.oportunidades.length);
+      assert.equal(q(`SELECT titulo FROM oportunidades WHERE id='${id}'`), 'Existing sale');
+    });
+    await t.test('existing-opportunity action: later sale prevents any re-dispatch of the older immutable notice', async () => {
+      const customer = '75000000-0000-4000-8000-000000000098';
+      const a = '92000000-0000-4000-8000-000000000098';
+      const b = '92000000-0000-4000-8000-000000000097';
+      q(`INSERT INTO clientes(id,nombre,rut,telefono) VALUES ('${customer}','Two sales','RUT-existing-two','+56966660098');
+        INSERT INTO oportunidades(id,codigo,titulo,cliente_id,asignado_a,estado_pipeline,origen) VALUES
+          ('${a}','OP-EXISTING-A','First sale','${customer}','${seller2}','nueva','Manual'),
+          ('${b}','OP-EXISTING-B','Second sale','${customer}','${seller2}','nueva','Manual');
+        INSERT INTO whatsapp_contacts(contact_id,phone,customer_id) VALUES ('existing-two','+56966660098','${customer}');
+        INSERT INTO whatsapp_contact_conversations(conversation_id,contact_id) VALUES
+          ('existing-first','existing-two'),('existing-second','existing-two');`);
+      const link = (episode, id) => `SELECT whatsapp_existing_opportunity_link('existing-two','${episode}','${id}');`;
+      const first = ok(await call(link('existing-first', a)));
+      q(`UPDATE oportunidades SET estado_pipeline='entregada' WHERE id='${a}';`);
+      const pending = fullSnapshot();
+      reject(await call(link('existing-second', b)), 'command_in_progress');
+      assert.deepEqual(fullSnapshot(), pending);
+      assert.equal(ok(await linkedResult(first, 503, { error: 'unavailable' })).status, 'retryable');
+      const second = ok(await call(link('existing-second', b)));
+      assert.notEqual(first.event_id, second.event_id);
+      const beforeRetry = fullSnapshot();
+      const retired = beforeRetry.whatsapp_crm_outbox.find(row => row.event_id === first.event_id);
+      assert.equal(retired.status, 'abandoned');
+      assert.equal(retired.body, first.body);
+      reject(await call(notice(a)), 'nothing_to_resend');
+      assert.deepEqual(fullSnapshot(), beforeRetry);
+    });
   } catch (error) {
     const log = join(scratch, 'postgres.log');
     if (existsSync(log)) console.error(readFileSync(log, 'utf8'));

@@ -10,13 +10,25 @@ export type Modality = typeof MODALITIES[number];
 export type CreateContactOpportunity = {
   action: 'create'; conversationId: string; title: string; saleType: string | null; modality: Modality; dueDate: string | null;
 };
-export type ContactOpportunityRequest = CreateContactOpportunity | { action: 'resend'; opportunityId: string };
+type EpisodeTarget = { contactId: string; conversationId: string };
+export type ContactOpportunityRequest = CreateContactOpportunity | { action: 'resend'; opportunityId: string }
+  | (EpisodeTarget & { action: 'link_candidates' })
+  | (EpisodeTarget & { action: 'link_existing'; opportunityId: string });
 
 const validDate = (value: string) => DATE.test(value) && new Date(`${value}T00:00:00Z`).toISOString().startsWith(value);
 const only = (input: Record<string, unknown>, keys: string[]) => Object.keys(input).every(key => keys.includes(key));
 
-/** Returns null for anything but a well-formed create or resend request. */
+/** Returns null for an unsupported action or malformed parameters. */
 export function parseContactOpportunityRequest(input: Record<string, unknown>): ContactOpportunityRequest | null {
+  if (input.action === 'link_candidates' || input.action === 'link_existing') {
+    const { action, contact_id: contactId, conversation_id: conversationId, opportunity_id: opportunityId } = input;
+    const keys = ['action', 'contact_id', 'conversation_id'];
+    if (typeof contactId !== 'string' || !CONVERSATION_ID.test(contactId)
+      || typeof conversationId !== 'string' || !CONVERSATION_ID.test(conversationId)) return null;
+    if (action === 'link_candidates') return only(input, keys) ? { action, contactId, conversationId } : null;
+    return only(input, [...keys, 'opportunity_id']) && typeof opportunityId === 'string' && UUID.test(opportunityId)
+      ? { action, contactId, conversationId, opportunityId } : null;
+  }
   if (input.action === 'resend') {
     const { opportunity_id: opportunityId } = input;
     return only(input, ['action', 'opportunity_id']) && typeof opportunityId === 'string' && UUID.test(opportunityId) ? { action: 'resend', opportunityId } : null;
@@ -36,4 +48,4 @@ export function parseContactOpportunityRequest(input: Record<string, unknown>): 
 }
 
 /** What the bot made of the notice: `unrecorded` when the outcome could not be stored. */
-export type LinkNotice = { status: 'applied' | 'rejected' | 'retryable' | 'ignored_stale' | 'unrecorded'; http_status: number | null; error_code: string | null };
+export type LinkNotice = { status: 'applied' | 'rejected' | 'retryable' | 'ignored_stale' | 'unrecorded'; http_status: number | null; error_code: string | null; source?: 'existing' };

@@ -1,11 +1,12 @@
 import { useState, type Ref } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Link2, Plus, X } from 'lucide-react';
 import type { createClient } from '../../lib/supabase/client';
 import { contactLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
 import type { InboxContact } from '../../lib/whatsapp/contact-inbox';
 import { CodeStamp } from '../ui/crm';
 import { ContactAvatar } from './ChatPrimitives';
 import { CreateContactOpportunityDialog } from './CreateContactOpportunityDialog';
+import { LinkExistingOpportunityDialog, type ExistingLinkReceipt } from './LinkExistingOpportunityDialog';
 import { cardActionClass, ContactConversationCards, OpportunityDetails } from './ContactConversationCards';
 
 export function RealConversationDetails({ conversation, contact, supabase, canQuote, canCreateOpportunity, onOpportunityCreated, titleId, closeRef, onClose }: {
@@ -26,6 +27,8 @@ export function RealConversationDetails({ conversation, contact, supabase, canQu
   const { code, title, opportunity_id: opportunityId, assigned_name: assignedName } = conversation ?? {};
   const name = contactLabel(identity);
   const [creating, setCreating] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [receipt, setReceipt] = useState<ExistingLinkReceipt>();
   const canCreate = contact ? contact.episode_ids.length > 0 && contact.opportunity_link?.can_create : conversation?.opportunity_link?.can_create;
   const multipleOpportunities = !conversation && contact?.contexts.some(item => item.opportunity_id !== null);
   return <section aria-labelledby={titleId} className="flex h-full min-h-0 min-w-0 flex-col bg-surface">
@@ -59,9 +62,19 @@ export function RealConversationDetails({ conversation, contact, supabase, canQu
         <button type="button" onClick={() => setCreating(true)} className={`${cardActionClass} cursor-pointer border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
           <Plus size={16} aria-hidden /> Crear oportunidad
         </button>
+        {contact && <button type="button" onClick={() => setLinking(true)} className={`${cardActionClass} cursor-pointer border-line bg-surface hover:bg-surface-muted`}>
+          <Link2 size={16} aria-hidden /> Vincular oportunidad existente
+        </button>}
         {/* Mounted only while open: it reads the sale types setting. */}
         {creating && <CreateContactOpportunityDialog conversation={identity} episodeIds={contact?.episode_ids} open onClose={() => setCreating(false)}
           onCreated={() => { setCreating(false); onOpportunityCreated(); }} />}
+      </div>}
+      {linking && contact && <LinkExistingOpportunityDialog contactId={contact.contact_id} episodeIds={contact.episode_ids} onClose={() => setLinking(false)}
+        onLinked={result => { setReceipt(result); setLinking(false); onOpportunityCreated(); }} />}
+      {receipt && <div role="status" className="mx-4 mb-4 rounded-control border border-line bg-surface-muted p-3">
+        <p>Oportunidad vinculada. {receipt.botResult ? `Respuesta del asistente: 200 ${receipt.botResult}.` : 'El asistente todavía no confirmó el aviso.'}</p>
+        <p>ID del evento: <code>{receipt.eventId}</code></p>
+        <p>ID de la oportunidad: <code>{receipt.opportunityId}</code></p>
       </div>}
       {conversation && <OpportunityDetails conversation={conversation} supabase={supabase} canQuote={canQuote} canRetry={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
       {contact && <ContactConversationCards contact={contact} single={conversation} supabase={supabase} canQuote={canQuote} canManage={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
