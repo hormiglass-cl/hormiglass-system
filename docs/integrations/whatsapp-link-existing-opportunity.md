@@ -1,6 +1,6 @@
 # Vincular una oportunidad existente desde Conversaciones
 
-**Estado: en implementación; todavía no habilitado en `hormiglass-dev`.** No hacer la calificación de prueba hasta que el CRM comparta el `event_id` y el bot confirme `200 applied`.
+**Estado: vínculo confirmado desde Conversaciones en `hormiglass-dev`.** El CRM registró un solo aviso y recibió `200 {"result":"applied"}` del bot, en el primer intento. Antes de calificar, el equipo del bot debe cotejar ese resultado del lado del bot con el `event_id` que figura abajo.
 
 ## Desde el CRM
 
@@ -26,6 +26,8 @@ Si ya existe un vínculo que impide la operación, el servidor responde `409 opp
 - Entorno: `hormiglass-dev`.
 - Contacto: `wa-prod-contact-30`.
 - Oportunidad existente: `92d96411-e942-40f1-a5b0-13597227489e`.
-- `event_id`: pendiente de la prueba en dev.
+- Conversación libre verificada: `wa-prod-conversation-567`.
+- `event_id`: `crm-d7ce1aa8-2356-4aab-b2c2-b7129fdab3f6`.
+- Resultado guardado en dev: `applied`, HTTP `200`, un intento; una sola oportunidad abierta para ese cliente.
 
 Una vez confirmado `200 {"result":"applied"}` para ese `event_id`, hacer **una sola** calificación de prueba e incluir la oportunidad existente en `data.crm_opportunity_id` del `lead.qualified`. Con esa referencia se puede reutilizar el vínculo aunque la calificación llegue en otra conversación libre del mismo contacto; no omitirla en esta prueba. Esperamos `status: "updated"`, el mismo `crm_opportunity_id` y ninguna oportunidad adicional. No cambiar producción ni la atención del chat.
