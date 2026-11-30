@@ -85,6 +85,7 @@ import {
   sugerirPerdidaPorRechazo,
   motivoPerdidaLabel,
 } from '../../lib/oportunidad-perdida';
+import { isLifecycleDevProject } from '../../lib/integrations/whatsapp/lifecycle-config';
 import { CodeStamp, StatusBadge, Button, Dialog, Field, TextInput, Select } from '../../components/ui/crm';
 import { KanbanCard } from '../../components/ventas/KanbanCard';
 import { ComisionComercialSection, montoComision } from '../../components/ventas/ComisionComercialSection';
@@ -1769,12 +1770,26 @@ export default function PipelineVentasPage() {
     });
     if (!ok) return;
     try {
-      const { data, error } = await supabase
-        .from('oportunidades')
-        .update({ perdida_motivo: null, perdida_detalle: null })
-        .eq('id', op.id)
-        .select(CAMPOS_PERDIDA)
-        .single();
+      let linked = false;
+      if (process.env.NEXT_PUBLIC_WHATSAPP_LIFECYCLE_ENABLED === 'true' &&
+          isLifecycleDevProject(process.env.NEXT_PUBLIC_SUPABASE_URL)) {
+        const response = await fetch('/api/integrations/whatsapp/lifecycle/reopen', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ opportunity_id: op.id }),
+        });
+        const result = await response.json();
+        if (!response.ok || (result?.mode !== 'legacy' && !(result?.mode === 'linked' && result.opportunity_id === op.id))) {
+          const reason = result?.error;
+          throw new Error(reason === 'invalid_seller' ? 'La persona asignada no está habilitada en WhatsApp.'
+            : reason === 'identity_conflict' ? 'Ya hay otra oportunidad activa para este contacto.'
+            : 'No se pudo verificar la reapertura con WhatsApp.');
+        }
+        linked = result.mode === 'linked';
+      }
+      const { data, error } = linked
+        ? await supabase.from('oportunidades').select(CAMPOS_PERDIDA).eq('id', op.id).single()
+        : await supabase.from('oportunidades').update({ perdida_motivo: null, perdida_detalle: null })
+          .eq('id', op.id).select(CAMPOS_PERDIDA).single();
       if (error || !data) throw new Error(mensajeError(error, 'No se pudo reabrir la oportunidad.'));
       aplicarCamposPerdida(op.id, data as CamposPerdida);
       toast({ message: `Oportunidad ${op.codigo} reabierta.`, tone: 'success' });
