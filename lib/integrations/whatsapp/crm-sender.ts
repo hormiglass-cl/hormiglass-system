@@ -6,7 +6,7 @@ import { createHmac } from 'node:crypto';
 export const MAX_RESPONSE_BYTES = 8192;
 const MAX_ATTEMPTS = 3;
 const BACKOFF_MS = [250, 750];
-const TIMEOUT_MS = 10000;
+export const TIMEOUT_MS = 10000;
 
 export type CrmEventsConfig = { url: string; secret: string };
 export type SendResult = { httpStatus: number | null; response: Record<string, unknown> | null; attempts: number };
@@ -87,7 +87,9 @@ export function signCrmEvent(secret: string, timestamp: string, body: string): s
 }
 
 // Reads at most `limit` bytes; returns null when the body is larger, missing or not a JSON object.
-export async function readBoundedJson(response: Response, limit = MAX_RESPONSE_BYTES): Promise<Record<string, unknown> | null> {
+export async function readBoundedJson(
+  response: Response, limit = MAX_RESPONSE_BYTES, decode?: (bytes: Buffer) => unknown,
+): Promise<Record<string, unknown> | null> {
   const reader = response.body?.getReader();
   if (!reader) return null;
   const chunks: Uint8Array[] = []; let length = 0;
@@ -98,7 +100,8 @@ export async function readBoundedJson(response: Response, limit = MAX_RESPONSE_B
     chunks.push(value);
   }
   try {
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const bytes = Buffer.concat(chunks);
+    const parsed: unknown = decode ? decode(bytes) : JSON.parse(bytes.toString('utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
   } catch { return null; }
 }
