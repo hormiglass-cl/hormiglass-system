@@ -20,9 +20,9 @@ Objective: agree and build revision 1.3 (customer-keyed thread, `contact.upserte
 | T0 | S1, S2 | inline | done | `docs/integrations/whatsapp-events-1.3-crm-response.md` |
 | T1 | S3a | inline + independent verify | done; independently verified, user opted to leave the candidate without native review | `fef171a` + `66fb7d7` (RED → GREEN; 157/157 WhatsApp tests); see L9 |
 | T2 | S3b | bounded worker + independent verify | done; independently verified, committed as one cohesive slice without native review | independent PASS, 167/167 and TypeScript; 675 diff lines (L17, L18) |
-| T3 | S3c | inline | pending | — |
-| T4 | S3d | inline | pending | — |
-| T5 | S3e | inline | pending | — |
+| T3 | S3c | inline | complete (later delivery) | `7ab6ade` |
+| T4 | S3d | inline | complete (later delivery) | `ae6befb` |
+| T5 | S3e | inline | complete (later delivery): dev rollout and bot e2e recorded in `docs/integrations/whatsapp-events-1.3-dev-live.md` on `feat/whatsapp-webhook-receiver` | `5690041` |
 
 ## Log
 
@@ -54,3 +54,5 @@ L16. Correction restored contact ownership in the existing Conversations list wi
 L17. Bounded independent recheck **PASS for both S3b blockers**: mapped opportunity and conversation-only list/detail agree before and after echo; 1.3 only sends `contact_id`; retries do not redirect the original `handoff_id`; wrong actor, duplicate dispatch, or replacement rejected with unchanged state. Direct contact does not auto-ack; explicit and unmapped legacy unchanged. Focused SQL/route 6/6 + 1/1, tsc and diff-check exit 0. Independent differential driver encountered harness parsing errors (exit 1); assertions already observed plus completed continuation covered the scoped cases (final open-case probes exit 0/0). Parent 167/167 remains the full-suite result. Work unit is 675 diff lines (only T2 paths): SQL persists the original handoff context and canonical ownership; HTTP dispatch and SQL projection preserve those behaviors, with regression tests and docs in the same slice. Splitting along those surfaces would leave an incomplete contract or intermediate regressions. Await decision on cohesive oversized local commit and native review for this candidate; T1 exception does not transfer. No commit, native START, or dev apply.
 
 L18. 2026-11-27: «si» to committing. T2 committed as one cohesive 675-line slice (`feat(whatsapp): key chat actions by contact for revision 1.3`); same `.claude/skills` symlink blocker as T1, so no native review, independent verification stands. Full repo suite `node --test tests/*.test.mjs` 240/240 after fixing two pre-existing UI test failures in a separate commit. Migration not applied to dev; next: T3.
+
+L19. 2026-12-02 Reconciled stale rows: S3c (`contact.opportunity_linked`, `7ab6ade`), S3d (Conversations by contact, `ae6befb`) and S3e (dev rollout + bot e2e, `5690041`) were delivered by later work units and verified there; T3–T5 closed without new code.
