@@ -1777,7 +1777,7 @@ export default function PipelineVentasPage() {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ opportunity_id: op.id }),
         });
-        const result = await response.json();
+        const result = await response.json().catch(() => null);
         if (!response.ok || (result?.mode !== 'legacy' && !(result?.mode === 'linked' && result.opportunity_id === op.id))) {
           const reason = result?.error;
           throw new Error(reason === 'invalid_seller' ? 'La persona asignada no está habilitada en WhatsApp.'

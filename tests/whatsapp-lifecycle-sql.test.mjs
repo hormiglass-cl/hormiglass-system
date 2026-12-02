@@ -320,9 +320,43 @@ test('WhatsApp lifecycle: local Unix socket only, real prerequisite migrations',
       db.sql(service(recover));
       const retry = call('claim', `'${original}','${originalHead.event_id}'`);
       assert.equal(retry.body, first.body);
-      assert.equal(settle(retry, 422, { error: 'contact_mismatch' }).status, 'blocked');
+      assert.equal(settle(retry, 422, { error: 'not_reopenable' }).status, 'blocked');
+      assert.equal(JSON.parse(db.sql(service(head.replace(opportunity, original)))).error_code, 'not_reopenable');
       assert.deepEqual(db.raw(service(recover)), denied('reconciliation_required'));
       assert.equal(call('claim', `'${original}','${originalHead.event_id}'`), null);
+    });
+    await t.test('S2/S4: activation seeds opportunity.closed v1 for pre-existing confirmed 1.3 closed sales only', () => {
+      db.sql('UPDATE public.whatsapp_lifecycle_config SET enabled=false WHERE singleton;');
+      const preLost = '30000000-0000-4000-8000-000000000011';
+      const preWon = '30000000-0000-4000-8000-000000000012';
+      const preRejected = '30000000-0000-4000-8000-000000000013';
+      db.sql(`
+        INSERT INTO public.oportunidades(id,codigo,titulo,asignado_a,cliente_id,perdida_motivo)
+          VALUES ('${preLost}','pre-lost','Pre Lost','${seller}','${customer}','competencia'),
+                 ('${preRejected}','pre-rejected','Pre Rejected','${seller}','${customer}','precio');
+        INSERT INTO public.oportunidades(id,codigo,titulo,asignado_a,cliente_id,estado_pipeline)
+          VALUES ('${preWon}','pre-won','Pre Won','${seller}','${customer}','entregada');
+        INSERT INTO public.whatsapp_contact_conversations VALUES ('ep-pre-lost','contact'),('ep-pre-won','contact'),('ep-pre-rej','contact');
+        INSERT INTO public.whatsapp_lead_links(external_lead_id,conversation_id,phone,customer_id,opportunity_id,revision,bot_requirement,requirement_hash) VALUES
+          ('lead-pre-lost','ep-pre-lost','+56911111111','${customer}','${preLost}',1,'{}',repeat('1',64)),
+          ('crm-${preWon}','ep-pre-won','+56911111111','${customer}','${preWon}',0,'{}',repeat('1',64)),
+          ('crm-${preRejected}','ep-pre-rej','+56911111111','${customer}','${preRejected}',0,'{}',repeat('1',64));
+        INSERT INTO public.whatsapp_crm_outbox(event_id,type,contact_id,opportunity_id,actor_id,crm_seller_id,base_version,body,status) VALUES
+          ('crm-00000000-0000-4000-8000-000000000012','contact.opportunity_linked','contact','${preWon}','${seller}','${seller}',0,'{}','applied'),
+          ('crm-00000000-0000-4000-8000-000000000013','contact.opportunity_linked','contact','${preRejected}','${seller}','${seller}',0,'{}','rejected');
+      `);
+      assert.deepEqual(db.raw(service('SELECT public.whatsapp_lifecycle_activate();')), denied('permission denied for function whatsapp_lifecycle_activate'));
+      assert.equal(db.sql('SELECT public.whatsapp_lifecycle_activate();'), '2');
+      assert.equal(db.sql('SELECT public.whatsapp_lifecycle_activate();'), '0');
+      assert.equal(JSON.parse(db.sql(service(head.replace(opportunity, preRejected)))), null);
+      const lostHead = JSON.parse(db.sql(service(head.replace(opportunity, preLost))));
+      const wonHead = JSON.parse(db.sql(service(head.replace(opportunity, preWon))));
+      assert.deepEqual([JSON.parse(lostHead.body).data.opportunity_version, JSON.parse(lostHead.body).data.outcome], [1, 'lost']);
+      assert.deepEqual([JSON.parse(wonHead.body).data.opportunity_version, JSON.parse(wonHead.body).data.outcome], [1, 'won']);
+      assert.equal(settle(call('claim', `'${preLost}','${lostHead.event_id}'`), 200, { result: 'applied' }).status, 'delivered');
+      assert.equal(settle(call('claim', `'${preWon}','${wonHead.event_id}'`), 200, { result: 'applied' }).status, 'delivered');
+      db.sql(auth(`UPDATE public.oportunidades SET estado_pipeline='prod_finalizado' WHERE id='${preWon}';`));
+      assert.equal(JSON.parse(db.sql(service(head.replace(opportunity, preWon)))), null);
     });
   } finally {
     db.stop();

@@ -17,7 +17,7 @@ function botReceipt(sent: LifecycleSendResult): { status: number | null; result:
     case 'accepted': return { status: 200, result: { result: sent.disposition } };
     case 'version_gap': return { status: 503, result: { error: 'opportunity_version_gap', expected_opportunity_version: sent.expectedOpportunityVersion } };
     case 'recoverable': return { status: sent.reason === 'identity_conflict' ? 409 : 422, result: { error: sent.reason } };
-    case 'permanent': return { status: sent.reason === 'contact_mismatch' ? 422 : 409, result: { error: sent.reason } };
+    case 'permanent': return { status: sent.reason === 'contact_mismatch' || sent.reason === 'not_reopenable' ? 422 : 409, result: { error: sent.reason } };
     case 'transient': return { status: sent.httpStatus, result: null };
     case 'unknown': return { status: sent.httpStatus, result: sent.httpStatus === 429 ? null : { error: 'invalid_response' } };
     case 'not_sent': return { status: null, result: { error: sent.reason === 'invalid_input' ? 'invalid_response' : 'invalid_config' } };

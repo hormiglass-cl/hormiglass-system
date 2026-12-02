@@ -16,7 +16,7 @@ export class PersistenceError extends Error {
 }
 const knownErrors: Record<string, number> = {
   event_conflict: 409, identity_conflict: 409, revision_conflict: 409,
-  ownership_conflict: 409, protocol_revision_required: 409,
+  ownership_conflict: 409, protocol_revision_required: 409, opportunity_closed: 409,
   rut_required: 422, invalid_seller: 422, ambiguous_customer: 422,
   invalid_opportunity: 422, contact_mismatch: 422, invalid_event: 400,
 };

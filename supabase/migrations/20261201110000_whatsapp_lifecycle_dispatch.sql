@@ -152,9 +152,43 @@ BEGIN
   RETURN public.whatsapp_lifecycle_record(w);
 END $$;
 
+CREATE FUNCTION public.whatsapp_lifecycle_activate() RETURNS integer
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE rec record; seeded integer := 0;
+BEGIN
+  PERFORM pg_advisory_xact_lock(174931,1);
+  IF EXISTS (
+    SELECT 1 FROM public.oportunidades o
+    WHERE public.whatsapp_lifecycle_contact(o.id) IS NOT NULL
+      AND (o.perdida_at IS NOT NULL OR o.estado_pipeline::text IN ('entregada','prod_finalizado','rev_entregado','rev_postventa'))
+      AND NOT EXISTS (SELECT 1 FROM public.whatsapp_lead_links l WHERE l.opportunity_id=o.id AND l.revision>0)
+      AND EXISTS (SELECT 1 FROM public.whatsapp_crm_outbox c WHERE c.opportunity_id=o.id
+        AND c.type='contact.opportunity_linked' AND c.status IN ('sending','retryable'))
+  ) THEN
+    RAISE EXCEPTION 'unsettled_link_notice';
+  END IF;
+  FOR rec IN
+    SELECT o.id, o.asignado_a, public.whatsapp_lifecycle_contact(o.id) AS contact_id,
+      CASE WHEN o.perdida_at IS NOT NULL THEN 'lost' ELSE 'won' END AS outcome
+    FROM public.oportunidades o
+    WHERE public.whatsapp_lifecycle_contact(o.id) IS NOT NULL
+      AND public.whatsapp_lifecycle_link_confirmed(o.id)
+      AND NOT EXISTS (SELECT 1 FROM public.whatsapp_lifecycle_stream s WHERE s.opportunity_id=o.id)
+      AND (o.perdida_at IS NOT NULL OR o.estado_pipeline::text IN ('entregada','prod_finalizado','rev_entregado','rev_postventa'))
+    ORDER BY coalesce(o.perdida_at, clock_timestamp()), o.id
+    FOR SHARE OF o
+  LOOP
+    PERFORM public.whatsapp_lifecycle_enqueue(rec.id, rec.contact_id, rec.asignado_a,
+      'opportunity.closed', jsonb_build_object('outcome', rec.outcome), rec.outcome);
+    seeded := seeded + 1;
+  END LOOP;
+  UPDATE public.whatsapp_lifecycle_config SET enabled=true WHERE singleton;
+  RETURN seeded;
+END $$;
+
 REVOKE ALL ON FUNCTION public.whatsapp_lifecycle_link_confirmed(uuid),public.whatsapp_lifecycle_record(public.whatsapp_lifecycle_outbox),
   public.whatsapp_lifecycle_head(uuid),public.whatsapp_lifecycle_claim(uuid,text),public.whatsapp_lifecycle_result(text,uuid,integer,jsonb),
-  public.whatsapp_lifecycle_recover_prechecked(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
+  public.whatsapp_lifecycle_recover_prechecked(uuid,text,uuid,text),public.whatsapp_lifecycle_activate() FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.whatsapp_lifecycle_head(uuid),public.whatsapp_lifecycle_claim(uuid,text),
   public.whatsapp_lifecycle_result(text,uuid,integer,jsonb),public.whatsapp_lifecycle_recover_prechecked(uuid,text,uuid,text) TO service_role;
 

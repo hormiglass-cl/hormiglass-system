@@ -46,12 +46,16 @@ test('S4/S6: gap metadata stays structured; an unknown 503 is not recorded as av
     [{ kind: 'unknown', httpStatus: 503 }, 503, { error: 'invalid_response' }],
     [{ kind: 'recoverable', reason: 'identity_conflict' }, 409, { error: 'identity_conflict' }],
     [{ kind: 'permanent', reason: 'contact_mismatch' }, 422, { error: 'contact_mismatch' }],
+    [{ kind: 'permanent', reason: 'not_reopenable' }, 422, { error: 'not_reopenable' }],
   ]) {
     const h = harness({ result: { ...head, status: 'blocked' } }, undefined, sent);
     assert.deepEqual(await dispatchLifecycleHead(h), { kind: 'settled', status: 'blocked' });
     assert.deepEqual(h.calls.at(-1)[1], { p_event_id: event, p_claim_token: token, p_http_status: status, p_result: result });
     assert.equal(h.calls.filter(([name]) => name === 'send').length, 1);
   }
+  const busy = harness({ result: { ...head, status: 'pending' } }, undefined, { kind: 'transient', httpStatus: 503 });
+  assert.deepEqual(await dispatchLifecycleHead(busy), { kind: 'settled', status: 'pending' });
+  assert.deepEqual(busy.calls.at(-1)[1], { p_event_id: event, p_claim_token: token, p_http_status: 503, p_result: null });
 });
 
 test('S6: recovery checks the immutable blocked tuple, audits the explicit reason, and does not send inline', async () => {
@@ -63,7 +67,12 @@ test('S6: recovery checks the immutable blocked tuple, audits the explicit reaso
     ['precheck', { contactId: contact, opportunityId: opportunity, sellerId: seller }],
     ['recover_prechecked', { p_actor_auth_id: actor, p_event_id: event, p_blocked_attempt_id: token, p_reason: 'Conflict resolved' }],
   ]);
-  for (const [candidate, decision] of [[head, { kind: 'eligible' }], [{ ...blocked, error_code: 'contact_mismatch' }, { kind: 'eligible' }], [blocked, { kind: 'ineligible', reason: 'invalid_seller' }]]) {
+  for (const [candidate, decision] of [
+    [head, { kind: 'eligible' }],
+    [{ ...blocked, error_code: 'contact_mismatch' }, { kind: 'eligible' }],
+    [{ ...blocked, http_status: 422, error_code: 'not_reopenable' }, { kind: 'eligible' }],
+    [blocked, { kind: 'ineligible', reason: 'invalid_seller' }],
+  ]) {
     const refused = harness({ head: candidate }, decision);
     assert.equal((await recoverLifecycleHead(input, refused)).kind, 'refused');
     assert.ok(refused.calls.every(([name]) => name !== 'recover_prechecked' && name !== 'send'));

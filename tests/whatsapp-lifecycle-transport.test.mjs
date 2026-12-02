@@ -74,11 +74,16 @@ test('S5: fails closed for ambiguous, wrong-status, malformed or over-limit deci
     new Response('{"eligible":false,"eligib\\u006ce":true}'),
     new Response('{"error":"identity_conflict","eligible":false,"error":"invalid_seller"}'),
     new Response('{'), reply(200, [true]), new Response(`{"eligible":true}${' '.repeat(8192)}`),
+    reply(503, { error: 'lifecycle_busy', event_id: 'crm-demo-reopened-3' }),
+    reply(503, { error: 'lifecycle_busy', extra: 1 }),
   ]) {
     const h = harness(response);
     assert.deepEqual(await checkOpportunityReopen(env, ids, h.deps), { kind: 'unknown', httpStatus: response.status });
     assert.equal(h.calls.length, 1);
   }
+  const busy = harness(reply(503, { error: 'lifecycle_busy' }));
+  assert.deepEqual(await checkOpportunityReopen(env, ids, busy.deps), { kind: 'transient', httpStatus: 503 });
+  assert.equal(busy.calls.length, 1);
 });
 
 test('S4/S5: misconfiguration or malformed identifiers make no request', async () => {
@@ -120,11 +125,16 @@ test('S4/S6: status+code maps to typed outcomes without leaking response details
     [503, { error: 'opportunity_version_gap', expected_opportunity_version: 1, detail: 'drop' }, { kind: 'version_gap', expectedOpportunityVersion: 1 }],
     [409, { error: 'identity_conflict', crm_opportunity_id: 'drop' }, { kind: 'recoverable', reason: 'identity_conflict' }],
     [422, { error: 'invalid_seller' }, { kind: 'recoverable', reason: 'invalid_seller' }],
-    ...[[409, 'event_conflict'], [409, 'opportunity_version_conflict'], [422, 'contact_mismatch']].map(([status, error]) =>
+    ...[[409, 'event_conflict'], [409, 'opportunity_version_conflict'], [422, 'contact_mismatch'], [422, 'not_reopenable']].map(([status, error]) =>
       [status, { error }, { kind: 'permanent', reason: error }]),
+    [422, { error: 'not_reopenable', event_id: 'crm-demo-reopened-3' }, { kind: 'permanent', reason: 'not_reopenable' }],
     [503, { error: 'persistence_unavailable' }, { kind: 'transient', httpStatus: 503 }],
+    [503, { error: 'lifecycle_busy', event_id: 'crm-demo-reopened-3' }, { kind: 'transient', httpStatus: 503 }],
+    [503, { error: 'lifecycle_busy' }, { kind: 'transient', httpStatus: 503 }],
     [500, {}, { kind: 'transient', httpStatus: 500 }],
     [503, {}, { kind: 'unknown', httpStatus: 503 }],
+    [503, { error: 'lifecycle_busy', event_id: 'another' }, { kind: 'unknown', httpStatus: 503 }],
+    [503, { error: 'lifecycle_busy', extra: 1 }, { kind: 'unknown', httpStatus: 503 }],
     [503, { error: 'other', expected_opportunity_version: 1 }, { kind: 'unknown', httpStatus: 503 }],
     [422, { error: 'identity_conflict' }, { kind: 'unknown', httpStatus: 422 }],
     ...[0, -1, 1.5, '1', 3, 4, Number.MAX_SAFE_INTEGER + 1, undefined].map(version =>

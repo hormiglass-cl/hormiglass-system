@@ -24,22 +24,19 @@ A delivery record has `event_id`, `opportunity_id`, `opportunity_version`, `type
 
 - `200` with `result: applied|duplicate` settles a version. `200` with `result: ignored_stale` settles a quote (or an already acknowledged version replayed during gap recovery). An unrecognized success response must not advance the stream.
 - `503 opportunity_version_gap` retains the expected version. When it points back into a contiguous previously acknowledged local range, the DB puts those exact stored records back in order before resending this head. If the missing range cannot be proven locally, it blocks for reconciliation. A gap pointing to the current head stays pending. Use bounded retries/backoff for gaps, transient `5xx`, transport failure, and `429`; do not spin on global `head()`.
-- `409 opportunity_version_conflict`, `422 contact_mismatch`, and other non-recoverable results block this opportunity. Never skip, resequence, delete, or edit the event. Reconciliation requires a separate contract; there is no force-unblock RPC. Legitimate recovery changes state only, never the original envelope or assignment.
+- `409 opportunity_version_conflict`, `422 contact_mismatch`, `422 not_reopenable`, and other non-recoverable results block this opportunity. Never skip, resequence, delete, or edit the event. Reconciliation requires a separate contract; there is no force-unblock RPC. Legitimate recovery changes state only, never the original envelope or assignment. Inbound post-close commercial reuses or corrections on `/api/integrations/whatsapp/events` fail deterministically with HTTP `409 {"error":"opportunity_closed"}`.
 - If a CRM-first link has an unconfirmed `contact.opportunity_linked` notice, `link_confirmed` is false and claims wait. Resolve the original notice through its existing flow first. A rejected or abandoned prerequisite with no bot lead needs operational reconciliation; do not mark it applied by hand. This prevents a lifecycle event from racing ahead of first establishing the association.
 
 ## Reviewed activation path — dev only
 
 1. Review the exact three migrations, the paired server dispatch/reopen code and the pinned **`hormiglass-dev`** identities for the CRM database and bot sender. Confirm the production database/project and candidate separately; a reviewed migration deployed dormant is not runtime activation. Leave production's row `enabled=false`. No automatic activation, migrations from this document, or credential changes.
 2. Use the isolated SQL regression below. Verify historic links and any unresolved CRM-first notices in dev before opt-in; there is no synthesized history. Confirm the route honors both the DB opt-in and the dev-only bot target guard, the lease/response contract, and the operator audit path. Quiesce relevant dev writes and the sender before activation so no in-flight write crosses the boundary.
-3. Only the reviewed dev database owner changes the singleton. The API roles, including `service_role`, cannot update it. After verifying the target and the complete migration set, the operator's SQL is:
+3. Only the reviewed dev database owner activates the singleton and seeds pre-existing closed opportunities. Neither browser sessions nor `service_role` can execute `whatsapp_lifecycle_activate()`. Under lock `(174931, 1)`, it refuses any unsettled `sending`/`retryable` `contact.opportunity_linked` notice on a closed 1.3-linked sale, enqueues one `opportunity.closed` (`opportunity_version: 1`, `outcome: 'won' | 'lost'`) for each confirmed 1.3-linked sale already closed in the CRM, enables capture, and returns the seeded count:
 
    ```sql
-   BEGIN;
-   SELECT pg_advisory_xact_lock(174931, 1);
-   UPDATE public.whatsapp_lifecycle_config SET enabled = true WHERE singleton;
-   COMMIT;
+   SELECT public.whatsapp_lifecycle_activate();
    ```
 
-4. Resume dev writes and the dev sender; exercise quote send, close, reopen, blocked-head recovery and existing legacy flows there only. To stop delivery, stop the transport first. If capture must also stop, quiesce dev writes before disabling. Do not resume capture after writes occurred with capture off until the gap is reconciled; toggling the flag is not a stream reset.
+4. Drain all seeded `opportunity.closed` heads through the private dispatcher before enabling `NEXT_PUBLIC_WHATSAPP_LIFECYCLE_ENABLED=true` in Ventas, then resume dev writes and exercise quote send, close, reopen, blocked-head recovery and existing legacy flows there only. To stop delivery, stop the transport first. If capture must also stop, quiesce dev writes before disabling. Do not resume capture after writes occurred with capture off until the gap is reconciled; toggling the flag is not a stream reset.
 
 Local regression: `node --test tests/whatsapp-lifecycle-sql.test.mjs` uses a fresh Unix-socket-only PostgreSQL cluster with a compact schema fixture and the real quote-current, opportunity-loss and WhatsApp prerequisite migrations. It does not try to reconstruct or contact a deployed Supabase instance.

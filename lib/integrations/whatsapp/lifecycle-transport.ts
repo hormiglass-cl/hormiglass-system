@@ -17,7 +17,7 @@ export type LifecycleSendResult = Failure
   | { kind: 'accepted'; disposition: 'applied' | 'duplicate' | 'ignored_stale' }
   | { kind: 'version_gap'; expectedOpportunityVersion: number }
   | { kind: 'recoverable'; reason: 'identity_conflict' | 'invalid_seller' }
-  | { kind: 'permanent'; reason: 'contact_mismatch' | 'event_conflict' | 'opportunity_version_conflict' };
+  | { kind: 'permanent'; reason: 'contact_mismatch' | 'not_reopenable' | 'event_conflict' | 'opportunity_version_conflict' };
 
 type JsonObject = Record<string, unknown>;
 const isObject = (value: unknown): value is JsonObject =>
@@ -73,11 +73,12 @@ async function postOnce(config: CrmEventsConfig, body: string, deps: TransportDe
   }
 }
 
-function unrecognized(httpStatus: number | null, data: JsonObject | null): Failure {
+function unrecognized(httpStatus: number | null, data: JsonObject | null, allowEventId = false): Failure {
   if (httpStatus === null) return { kind: 'transient', httpStatus };
   const mentionsGap = data && (data.error === 'opportunity_version_gap' || Object.hasOwn(data, 'expected_opportunity_version'));
   const unavailable = data && !Object.hasOwn(data, 'result') && !Object.hasOwn(data, 'eligible') &&
-    (data.error === 'receiver_unavailable' || data.error === 'persistence_unavailable');
+    Object.keys(data).every(key => key === 'error' || (allowEventId && key === 'event_id')) &&
+    (data.error === 'receiver_unavailable' || data.error === 'persistence_unavailable' || data.error === 'lifecycle_busy');
   if (!mentionsGap && httpStatus >= 500 && httpStatus <= 599 && (httpStatus !== 503 || unavailable))
     return { kind: 'transient', httpStatus };
   return { kind: 'unknown', httpStatus };
@@ -133,8 +134,9 @@ export async function sendLifecycleEvent(env: Env, body: string, deps: Transport
       if (httpStatus === 409 && error === 'identity_conflict' || httpStatus === 422 && error === 'invalid_seller')
         return { kind: 'recoverable', reason: error };
       if (httpStatus === 409 && (error === 'event_conflict' || error === 'opportunity_version_conflict') ||
-          httpStatus === 422 && error === 'contact_mismatch') return { kind: 'permanent', reason: error };
+          httpStatus === 422 && (error === 'contact_mismatch' || error === 'not_reopenable'))
+        return { kind: 'permanent', reason: error };
     }
   }
-  return unrecognized(httpStatus, data);
+  return unrecognized(httpStatus, data, true);
 }

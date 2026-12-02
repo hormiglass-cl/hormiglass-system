@@ -90,6 +90,11 @@ test('1.3 contact_mismatch from the RPC is a 422', async () => {
   await rejected(message(), 422, 'contact_mismatch');
 });
 
+test('1.3 opportunity_closed from the RPC is a 409 (non-retryable)', async () => {
+  reply = () => Response.json({ code: 'P0001', message: 'opportunity_closed' }, { status: 400 });
+  await rejected(lead({ crm_opportunity_id: opportunity }), 409, 'opportunity_closed');
+});
+
 test('1.3 lead.qualified: live and historical open answer as 1.2; closed ones answer "historical" with null ids', async () => {
   const created = { event_id: 'evt-13', crm_customer_id: seller, crm_opportunity_id: opportunity, status: 'created' };
   await accepted(lead(), created);
