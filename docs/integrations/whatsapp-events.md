@@ -1,8 +1,8 @@
 # WhatsApp inbound receiver — proposed v1 and revision 1.1 contract
 
-**Local implementation, disabled by default; not a live integration.** This is a technical proposal for the bot agent to agree and implement. It accepts the four legacy inbound event types atomically, with a proposed opt-in revision 1.1 for richer handoffs and `ownership.taken`. **Revision 1.1 is applied in the development project only (see Development status below); it is not deployed to production.** See [the bot-facing response](whatsapp-events-crm-response.md) for the amendment and remaining blockers. It does **not** establish ClickUp parity or replace the bot's existing workflows.
+**Development database updated through 1.3; this is not a bot activation or a production deployment.** This is a technical proposal for the bot agent to agree and implement. It accepts the four legacy inbound event types atomically, with a proposed opt-in revision 1.1 for richer handoffs and `ownership.taken`. **Revision 1.1 is applied in the development project only (see Development status below); it is not deployed to production.** See [the bot-facing response](whatsapp-events-crm-response.md) for the amendment and remaining blockers. It does **not** establish ClickUp parity or replace the bot's existing workflows.
 
-## Revision 1.3 receiver: customer-keyed thread (local; requires `20261126100000_whatsapp_contacts_1_3.sql`)
+## Revision 1.3 receiver: customer-keyed thread (schema applied in dev)
 
 Agreed in [the CRM 1.3 response](whatsapp-events-1.3-crm-response.md) and [the closed-history answer](whatsapp-events-1.3-crm-closed-history.md). Events with `"1.1"`, `"1.2"` or no revision keep every rule below; `contact_id` outside `"1.3"` is `400 invalid_event`.
 
@@ -21,7 +21,7 @@ Agreed in [the CRM 1.3 response](whatsapp-events-1.3-crm-response.md) and [the c
 
 **Ownership.** The customer's counter (`whatsapp_contact_ownership`) decides, whatever conversation the event names. A version higher than the customer's updates it and the named conversation's row, as in 1.2. A lower or equal one changes nothing and answers the customer's current state; the same version with another state is `409 ownership_conflict`. The answer always carries the customer's version.
 
-### Revision 1.3 CRM → bot chat actions (local only)
+### Revision 1.3 CRM → bot chat actions (dev schema; bot not activated by this rollout)
 
 Requires `20261127100000_whatsapp_contact_chat_commands.sql` and a bot that accepts the [agreed 1.3 command contract](whatsapp-events-1.3-crm-response.md#4-chat-actions-keyed-by-customer). Do not enable on dev or production until coordinated with the bot.
 
@@ -41,7 +41,7 @@ Requires `20261127130000_whatsapp_contact_inbox.sql` and `20261127140000_whatsap
 - The customer card shows each linked opportunity and actionable case separately. **Reintentar aviso** resends only the selected `opportunity_id`. Creation needs a real episode; when there is more than one available episode, the seller chooses the conversation in the creation form.
 - **Atender** and **Resolver** post to `/api/integrations/whatsapp/handoff` using `action: "acknowledge"` or `"resolve"`, the selected case's `expected_handoff_id`, and exactly one of `opportunity_id` or `conversation_id`. The server checks the case when preparing the command. `409 handoff_changed` means the case was replaced; `404 no_open_handoff` means it is no longer open on that target. The UI displays the refusal, refreshes, and does not retry against a different case or without the guard. An invalid expected ID returns `400 invalid_request`. Legacy callers omitting the field keep their existing behavior.
 
-### Revision 1.3 `contact.opportunity_linked` (CRM → bot, local only)
+### Revision 1.3 `contact.opportunity_linked` (dev schema; no live dispatch tested)
 
 Requires `20261127120000_whatsapp_contact_opportunity_link.sql`. Agreed in [§4.3 of the CRM 1.3 response](whatsapp-events-1.3-crm-response.md#43-an-opportunity-created-in-the-crm) and the bot's 1.3 reply. Same endpoint, signing, outbox and retries as `chat.take`.
 
@@ -127,7 +127,7 @@ A seller or admin takes or releases the WhatsApp chat of an opportunity. The CRM
 
   The `PRUEBA` sellers are development-only test accounts (`@example.invalid`, no password; they cannot sign in).
 - No area recipients are mapped yet, so `management`, `finance`, `scheduling` and `claims` handoffs return `routing_status: "pending_routing"`.
-- The development endpoint is a temporary tunnel URL shared out of band; it changes whenever the tunnel restarts.
+- The early development endpoint used a temporary Cloudflare tunnel. Since 2026-11-18, the bot uses a stable, tailnet-only Tailscale Serve URL. Keep the existing URL: if it returns `502`, check the local webhook gate on `127.0.0.1:3901` and the CRM on `127.0.0.1:3000`. See the [1.3 dev handoff](whatsapp-events-1.3-dev-live.md).
 - **2026-11-11 update:** after the dev schema sync, `clientes.rut` is **nullable**, so a `lead.qualified` without `rut` for a new phone creates the customer with an empty RUT (the receiver only requires `rut` while the column is NOT NULL). Roles are now `admin`/`user`; the seller check accepts both.
 - **2026-11-11 first real bot test (1.1):** `lead.qualified` without `rut` → 200 (customer and opportunity created, assigned to PRUEBA Vendedor 1); identical resend with a fresh signature → 200 with the same response and no new rows; correction as revision 2 → 200 on the same opportunity (stored in the lead link; the opportunity itself is not updated until 1.2a). The bot will prefix its ids per environment before production.
 
@@ -379,9 +379,29 @@ The SQL test starts a **brand-new disposable local PostgreSQL** cluster with TCP
 - `20261007200000_modulo_integral_postventa.sql`: supported Postventa states/types, unique folio, `vendedor_id`/`cliente_id`, explicit-folio trigger behavior;
 - `0034_oportunidad_origen_modalidad.sql` and the inspected legacy bot migration: opportunity origin and commercial roles (legacy RPC itself is not reused).
 
-### Before any dev migration/enablement
+### WhatsApp 1.3: dev preflight (not an activation checklist)
 
-In the **development project's** SQL editor, verify the project identity is exactly `whbqrracrxmeuyerrbdg` before doing anything. As of 2026-11-06, `clientes.rut` is verified NOT NULL in development and both migrations are applied there (see Development status). Do not derive the target from a shared client's fallback.
+**Applied to `hormiglass-dev` (`whbqrracrxmeuyerrbdg`) on 2026-11-27. Do not reapply.** The preflight confirmed 12 prior WhatsApp migrations through `whatsapp_handoff_closure`, nullable `clientes.rut`, and `oportunidades.perdida_at`. The five stages below are now recorded in order as `20261127202704`, `20261127202743`, `20261127202750`, `20261127202758`, and `20261127202805` (17 WhatsApp entries total). Deployed version timestamps differ from repository filenames.
+
+Every stage passed its catalog/permission check. After the fifth, all 180 pre-existing rows in the four backed-up tables matched their original column values by count and SHA-256. The three read RPCs and both named argument shapes for each handoff command denied anonymous HTTPS requests with `401` / SQLSTATE `42501` (7/7). This is **not** an authenticated read or stale-case test. A dedicated active dev seller/admin session and controlled test case are still needed for those API checks. No messages sent, bot activation, history backfill or production changes.
+
+Use the dev-scoped MCP `apply_migration` once per file, in this order. The MCP wraps each call in its own transaction: omit only the file's outer `BEGIN`/`COMMIT`. Check the ledger and the affected objects after each call. On failure or drift, stop at the last confirmed migration; do not replay earlier files, push the entire migrations directory or repair the ledger.
+
+| Order | File under `supabase/migrations/` | Check after apply |
+|---|---|---|
+| 1 | `20261126100000_whatsapp_contacts_1_3.sql` | Contact/episode tables have RLS; legacy receiver and 1.3 dispatch both exist. |
+| 2 | `20261127100000_whatsapp_contact_chat_commands.sql` | Contact commands exist; outbox and send intents support contact identity. |
+| 3 | `20261127120000_whatsapp_contact_opportunity_link.sql` | Check the lead-link constraints and partial unique index, and the Realtime signal if present. |
+| 4 | `20261127130000_whatsapp_contact_inbox.sql` | Check grants and authenticated reads for `whatsapp_contact_inbox`, `whatsapp_contact_history` and `whatsapp_contact_inbox_chat_state`. |
+| 5 | `20261127140000_whatsapp_guarded_handoff_commands.sql` | Check legacy and guarded overloads for both handoff commands via PostgREST. Verify a stale expected handoff refuses without writes or fallback; never send a real message as a probe. |
+
+**Recovery boundary.** Applying these files installs schema and functions; it does not import history. Once invoked, 1.3 commands can write rows incompatible with 1.2d constraints. Use a window without ingress or commands. Do not drop populated contact tables, overwrite live rows from a snapshot, or assume reversing the last SQL file undoes the batch. Recovery must account for the applied prefix, function signatures and grants, data constraints, RLS and triggers. A local replay of four tables checks their data, not the full hosted schema or ledger.
+
+Keep database/API verification separate from bot notification, activation, a test-phone exchange or a history backfill. A successful migration is not authorization for any of those steps.
+
+### Original receiver preflight (1.0/1.1)
+
+The original two receiver migrations were already applied in dev. On 2026-11-06 `clientes.rut` was NOT NULL there; that was a historical observation, not the current 1.3 prerequisite. Do not derive the target from a shared client's fallback.
 
 - Inspect actual `information_schema.columns`, `pg_constraint`, `pg_policies`, triggers, defaults and grants for `clientes`, `oportunidades`, `usuarios`, `notificaciones`, `postventa_casos`. Migrations plus the stale snapshot do not fully reconstruct deployed schema.
 - Confirm every inserted column/default and check listed above, commercial roles `admin`/`user`, valid seller UUID mappings, opportunity/customer foreign keys and notification type `sistema`.
@@ -389,8 +409,8 @@ In the **development project's** SQL editor, verify the project identity is exac
 - Check phone ambiguity, existing RUT/other unique constraints and custom domain triggers; unexpected incompatibility fails closed as sanitized 503. The fixture does not prove compatibility with these.
 - Confirm Postventa accepts `recibido`, supported type checks, `PV-WA-<uuid>` folios and explicit folios bypass the shared generator; confirm no additional mandatory fields or incompatible trigger assumptions.
 - Confirm service-only function/data access and service-role domain privileges/RLS behavior; run development smoke probes only after explicit approval and with development test records.
-- Apply both migrations in order only through the approved development migration process; keep the receiver disabled until credentials, HTTPS endpoint and bot contract are ready. There are intentionally no production CLI commands here.
+- For a fresh target, apply the original two receiver migrations in order only through the approved development migration process. Do not reapply them to the existing dev database. There are intentionally no production CLI commands here.
 
-## Remaining scope (S3 is not fulfilled)
+## Historical scope of the original receiver (not the current 1.3 status)
 
 Not implemented: bot-facing outbound take/release/close/send/history endpoints; bidirectional request signing; ownership SLA/reconciliation scheduler, quote-follow-up parity and versioned workflow coordination; bot seller provisioning/rotation configuration; continuous production inbox/history UI; complaint-association UI; correction-review UI; attachment contracts; live HTTPS deployment and bot connection. This unit prepares S1/S2/S4–S7 inbound behavior and the proposed S9–S10 amendment only; S8 RUT verification remains blocked. Broader ClickUp parity remains the overall target.
