@@ -23,7 +23,7 @@ Accepted contract details: `docs/integrations/whatsapp-events-1.2c-crm-response.
 | T3 | S3–S6 | Complete locally: signed transport, Ventas precheck, private dispatch and audited operator recovery | `bea7e63`, `955b2fc`, `1933e30` |
 | T4 | S1–S7 | Complete: independent verification PASS; Judgment Day on `5e609fc..dac17ba`; native review approved on `dac17ba..362c7b5` | `dac17ba`, `5d04986`, `362c7b5` |
 | T5 | S1–S7 | Complete: coordinated dev test validated by the bot (v1 quote_sent → v2 lost → reopen_check → v3 reopened → v4 quote_sent → v5 won on `92d96411`; final state version 5 won on both sides) | `0e8e083`, `ace0321` |
-| T6 | S7 | Blocked: identify active production project and deployed SHA/schema before an isolated dormant release | — |
+| T6 | S7 | Deferred by user decision: 1.2c stays validated in dev only; production release of the whole WhatsApp branch not started | — |
 
 ## Log
 
@@ -90,3 +90,5 @@ L30. 2026-12-02 Bot asked for one batch on `92d96411`: quote_sent v4 with a new 
 L31. 2026-12-02 Bot verified (read-only) both v4 and v5 receipts `200 applied` in order: `COT-2026-9323-v2` registered, `92d96411` closed won with no blocks or active link. Bot final state matches CRM: version 5, won. «Con esto queda validado el recorrido acordado de 1.2c en dev.» T5 complete. Next: T6, identify the active production project and deployed SHA/schema before an isolated dormant release.
 
 L32. 2026-12-02 User authorized read-only production identification («Si, dale»). Supabase: production is `hormiglass-system` (`jvenwcupdllcqbxixcuo`, us-west-2); latest applied migration `20261125180000_vista_costos_por_cliente` = `origin/main` tip `d25fc56` (2026-11-25). Production has 0 `whatsapp%` tables, 0 `whatsapp%` functions and no `oportunidades.perdida_at`: none of the WhatsApp integration is in production. Branch vs `origin/main`: 146 commits, 233 files, +21442/−358, 28 migrations absent from production (all WhatsApp 1.1→1.2c plus `oportunidad_perdida*` and `vendedor_asignado_solo_admin`; `0033`/`0034` differ only by name from prod's `0033`/`00331`/`00341`). Vercel: the available connector only sees project `bestdent`; the Hormiglass Vercel project and its deployed SHA are not visible to this account. No production write. T6 remains blocked: shipping 1.2c means shipping the whole WhatsApp branch, which needs a human release decision, production Vercel access, and a review of the exact release candidate.
+
+L33. 2026-12-02 User decision: «Por ahora validado solo en dev». T6 deferred; no production release, no main merge. Feature closed for now with 1.2c validated in `hormiglass-dev`. Resume T6 only on an explicit release decision (whole WhatsApp branch, Vercel production access, review of the exact release candidate).
