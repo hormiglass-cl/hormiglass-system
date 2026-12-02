@@ -358,6 +358,52 @@ test('WhatsApp lifecycle: local Unix socket only, real prerequisite migrations',
       db.sql(auth(`UPDATE public.oportunidades SET estado_pipeline='prod_finalizado' WHERE id='${preWon}';`));
       assert.equal(JSON.parse(db.sql(service(head.replace(opportunity, preWon)))), null);
     });
+
+    await t.test('S2/S4: activation is atomic, idempotent and owner-only; unlinked closed sales are skipped', () => {
+      const id = n => `31000000-0000-4000-8000-0000000000${n}`;
+      const noLink = id(21), unsettled = id(22), lostWon = id(23), okLost = id(24), later = id(25);
+      db.sql('UPDATE public.whatsapp_lifecycle_config SET enabled=false WHERE singleton;');
+      db.sql(`INSERT INTO public.oportunidades(id,codigo,titulo,asignado_a,cliente_id,perdida_motivo) VALUES ('${noLink}','nl','NL','${seller}','${customer}','precio');`);
+      assert.equal(db.sql(`SELECT public.whatsapp_lifecycle_activate();`), '0'); // 1: unlinked closed excluded
+      db.sql('UPDATE public.whatsapp_lifecycle_config SET enabled=false WHERE singleton;');
+      // 2: unsettled link notice aborts atomically
+      db.sql(`INSERT INTO public.oportunidades(id,codigo,titulo,asignado_a,cliente_id,perdida_motivo) VALUES ('${unsettled}','un','UN','${seller}','${customer}','precio'),('${okLost}','ok','OK','${seller}','${customer}','precio');
+        INSERT INTO public.whatsapp_contact_conversations VALUES ('ep-un','contact'),('ep-ok','contact');
+        INSERT INTO public.whatsapp_lead_links(external_lead_id,conversation_id,phone,customer_id,opportunity_id,revision,bot_requirement,requirement_hash) VALUES
+          ('crm-${unsettled}','ep-un','+56911111111','${customer}','${unsettled}',0,'{}',repeat('1',64)),
+          ('lead-ok','ep-ok','+56911111111','${customer}','${okLost}',1,'{}',repeat('1',64));
+        INSERT INTO public.whatsapp_crm_outbox(event_id,type,contact_id,opportunity_id,actor_id,crm_seller_id,base_version,body,status)
+          VALUES ('crm-00000000-0000-4000-8000-0000000000aa','contact.opportunity_linked','contact','${unsettled}','${seller}','${seller}',0,'{}','retryable');`);
+      const before = db.sql('SELECT count(*) FROM public.whatsapp_lifecycle_stream;');
+      const r = db.raw('SELECT public.whatsapp_lifecycle_activate();');
+      assert.equal(r.status, 1); assert.match(r.stderr, /unsettled_link_notice/);
+      assert.equal(db.sql('SELECT count(*) FROM public.whatsapp_lifecycle_stream;'), before);
+      assert.equal(db.sql('SELECT enabled FROM public.whatsapp_lifecycle_config;'), 'f');
+      db.sql(`UPDATE public.whatsapp_crm_outbox SET status='applied' WHERE opportunity_id='${unsettled}';`);
+      // 3: a delivered sale seeds won and cannot later be marked lost
+      db.sql(`INSERT INTO public.oportunidades(id,codigo,titulo,asignado_a,cliente_id,estado_pipeline) VALUES ('${lostWon}','lw','LW','${seller}','${customer}','entregada');
+        INSERT INTO public.whatsapp_contact_conversations VALUES ('ep-lw','contact');
+        INSERT INTO public.whatsapp_lead_links(external_lead_id,conversation_id,phone,customer_id,opportunity_id,revision,bot_requirement,requirement_hash) VALUES ('lead-lw','ep-lw','+56911111111','${customer}','${lostWon}',1,'{}',repeat('1',64));`);
+      const lw = db.raw(`UPDATE public.oportunidades SET perdida_motivo='precio' WHERE id='${lostWon}';`);
+      assert.equal(lw.status, 1); // a delivered sale cannot be marked lost, so won is the only outcome
+      // 4: activate seeds, re-run is 0, later close increments only once and rerun is 0
+      const seeded = db.sql('SELECT public.whatsapp_lifecycle_activate();');
+      assert.equal(seeded, '3');
+      assert.equal(db.sql('SELECT public.whatsapp_lifecycle_activate();'), '0');
+      assert.equal(db.sql("SELECT count(*) FROM public.whatsapp_lifecycle_outbox WHERE type='opportunity.closed' AND opportunity_id='" + okLost + "';"), '1');
+      assert.equal(db.sql(`SELECT outcome FROM public.whatsapp_lifecycle_stream WHERE opportunity_id='${lostWon}';`), 'won');
+      db.sql(`INSERT INTO public.oportunidades(id,codigo,titulo,asignado_a,cliente_id) VALUES ('${later}','lt','LT','${seller}','${customer}');
+        INSERT INTO public.whatsapp_contact_conversations VALUES ('ep-lt','contact');
+        INSERT INTO public.whatsapp_lead_links(external_lead_id,conversation_id,phone,customer_id,opportunity_id,revision,bot_requirement,requirement_hash) VALUES ('lead-lt','ep-lt','+56911111111','${customer}','${later}',1,'{}',repeat('1',64));`);
+      db.sql(auth(`UPDATE public.oportunidades SET perdida_motivo='precio' WHERE id='${later}';`));
+      assert.equal(db.sql("SELECT count(*) FROM public.whatsapp_lifecycle_outbox WHERE type='opportunity.closed' AND opportunity_id='" + later + "';"), '1');
+      assert.equal(db.sql('SELECT public.whatsapp_lifecycle_activate();'), '0'); // already has stream
+      // 5: privileges
+      for (const role of ['anon', 'authenticated', 'service_role', 'public'])
+        assert.equal(db.sql(`SELECT has_function_privilege('${role}','public.whatsapp_lifecycle_activate()','EXECUTE');`), 'f', role);
+      for (const role of ['anon', 'authenticated'])
+        assert.equal(db.raw(`SET ROLE ${role}; SELECT public.whatsapp_lifecycle_activate();`).status, 1);
+    });
   } finally {
     db.stop();
   }

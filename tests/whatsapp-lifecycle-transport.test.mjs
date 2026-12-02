@@ -134,6 +134,7 @@ test('S4/S6: status+code maps to typed outcomes without leaking response details
     [500, {}, { kind: 'transient', httpStatus: 500 }],
     [503, {}, { kind: 'unknown', httpStatus: 503 }],
     [503, { error: 'lifecycle_busy', event_id: 'another' }, { kind: 'unknown', httpStatus: 503 }],
+    [422, { error: 'not_reopenable', event_id: 'another' }, { kind: 'unknown', httpStatus: 422 }],
     [503, { error: 'lifecycle_busy', extra: 1 }, { kind: 'unknown', httpStatus: 503 }],
     [503, { error: 'other', expected_opportunity_version: 1 }, { kind: 'unknown', httpStatus: 503 }],
     [422, { error: 'identity_conflict' }, { kind: 'unknown', httpStatus: 422 }],
