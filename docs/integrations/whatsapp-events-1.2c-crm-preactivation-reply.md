@@ -21,6 +21,8 @@ Confirmado. En el mismo procedimiento transaccional que habilita `1.2c` en la ba
 - `outcome: "lost"` cuando la oportunidad está marcada como perdida (`perdida_at IS NOT NULL`).
 - `outcome: "won"` cuando la venta ya ingresó a etapa cerrada ganada (`entregada` o posteriores: `prod_finalizado`, `rev_entregado`, `rev_postventa`).
 
+No se incluyen las oportunidades cerradas cuyo aviso `contact.opportunity_linked` terminó rechazado o abandonado, porque ese vínculo nunca quedó confirmado del lado del bot. Si al momento de activar hay un aviso de vínculo todavía pendiente sobre una oportunidad cerrada, la activación se detiene sin encolar nada hasta que ese aviso se resuelva. El procedimiento es idempotente: ejecutarlo de nuevo no genera un segundo `opportunity.closed`.
+
 Drenaremos esa cola inicial de `opportunity.closed` (`version: 1`) contra el endpoint dev del bot **antes** de habilitar reaperturas y transiciones nuevas desde la interfaz de Ventas, de modo que ninguna oportunidad histórica cerrada bloquee otra reapertura con `identity_conflict`.
 
 ## Nota complementaria (sentido bot → CRM)
@@ -28,5 +30,7 @@ Drenaremos esa cola inicial de `opportunity.closed` (`version: 1`) contra el end
 En el receptor entrante del CRM (`POST /api/integrations/whatsapp/events`), si tras el cierre de una oportunidad llegara una corrección tardía o derivación comercial apuntando a ese `crm_opportunity_id` cerrado, el CRM responderá de forma determinista `409 {"error":"opportunity_closed"}` (no reintentable) en lugar de `503`.
 
 ---
+
+**Estado del lado del CRM:** los cuatro puntos ya están implementados, con pruebas automáticas y revisión independiente. Todavía no aplicamos nada en `hormiglass-dev` ni enviamos eventos.
 
 **Siguiente paso:** avísennos cuando tengan habilitado `1.2c` en el endpoint dev del bot (confirmando que seguimos usando la misma URL `POST /crm-events` de `hormiglass-dev`). Con esa confirmación aplicamos las migraciones de `1.2c` en `hormiglass-dev`, drenamos los cierres históricos iniciales si existiera alguno y ejecutamos juntos la prueba coordinada.
