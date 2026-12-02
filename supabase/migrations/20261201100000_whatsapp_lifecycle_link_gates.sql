@@ -106,9 +106,10 @@ BEGIN
     RAISE EXCEPTION 'whatsapp_lifecycle_retry' USING ERRCODE='40001';
   END IF;
   IF (d ? 'crm_opportunity_id') = (d ? 'crm_seller_id') THEN RAISE EXCEPTION 'invalid_event'; END IF;$new$);
-  definition := pg_temp.patch(definition,$old$  -- Re-escalation of the open handoff:$old$,
+  -- Anchor on code, not comments: deployed definitions may have been installed without them.
+  definition := pg_temp.patch(definition,$old$  IF (open_h.content->>'crm_seller_id') IS DISTINCT FROM (d->>'crm_seller_id')$old$,
     $new$  IF h.kind='commercial' THEN PERFORM public.whatsapp_lifecycle_require_open(open_h.opportunity_id); END IF;
-  -- Re-escalation of the open handoff:$new$);
+  IF (open_h.content->>'crm_seller_id') IS DISTINCT FROM (d->>'crm_seller_id')$new$);
   EXECUTE definition;
 END $migration$;
 
