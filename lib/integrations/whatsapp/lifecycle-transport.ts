@@ -125,7 +125,9 @@ export async function sendLifecycleEvent(env: Env, body: string, deps: Transport
   const { httpStatus, data } = await postOnce(config, body, deps);
   if (!data || Object.hasOwn(data, 'event_id') && data.event_id !== event.eventId) return unrecognized(httpStatus, null);
   const { result, error, expected_opportunity_version: expected } = data;
-  if (httpStatus === 200 && Object.keys(data).every(key => key === 'result' || key === 'event_id') &&
+  // The bot echoes the event_id and the consumed opportunity_version; any other echo is not this event's receipt.
+  if (httpStatus === 200 && Object.keys(data).every(key => key === 'result' || key === 'event_id' || key === 'opportunity_version') &&
+    (!Object.hasOwn(data, 'opportunity_version') || data.opportunity_version === event.version) &&
     (result === 'applied' || result === 'duplicate' || result === 'ignored_stale')) return { kind: 'accepted', disposition: result };
   if (!Object.hasOwn(data, 'result') && !Object.hasOwn(data, 'eligible')) {
     if (httpStatus === 503 && error === 'opportunity_version_gap' && isVersion(expected) && expected < event.version)

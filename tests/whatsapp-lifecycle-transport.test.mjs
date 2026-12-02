@@ -122,6 +122,11 @@ test('S4: sends immutable stored bytes once; a new call with original bytes only
 
 test('S4/S6: status+code maps to typed outcomes without leaking response details or retrying', async () => {
   for (const [status, payload, outcome] of [
+    // Bot-confirmed lifecycle success envelope: result, the same event_id and the same version.
+    [200, { result: 'applied', event_id: 'crm-demo-reopened-3', opportunity_version: 3 }, { kind: 'accepted', disposition: 'applied' }],
+    [200, { result: 'ignored_stale', event_id: 'crm-demo-reopened-3', opportunity_version: 3 }, { kind: 'accepted', disposition: 'ignored_stale' }],
+    ...[2, 4, '3', 3.5, null].map(version =>
+      [200, { result: 'applied', event_id: 'crm-demo-reopened-3', opportunity_version: version }, { kind: 'unknown', httpStatus: 200 }]),
     [503, { error: 'opportunity_version_gap', expected_opportunity_version: 1, detail: 'drop' }, { kind: 'version_gap', expectedOpportunityVersion: 1 }],
     [409, { error: 'identity_conflict', crm_opportunity_id: 'drop' }, { kind: 'recoverable', reason: 'identity_conflict' }],
     [422, { error: 'invalid_seller' }, { kind: 'recoverable', reason: 'invalid_seller' }],
