@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import clsx from 'clsx';
+import density from './OpportunityDensity.module.css';
 import { createClient } from '../../lib/supabase/client';
 import { useClienteOpciones } from '../../lib/clientes-opciones';
 import { SearchSelect } from '../../components/ui/SearchSelect';
@@ -2775,9 +2776,9 @@ export default function PipelineVentasPage() {
       )}
       </>
       ) : (
-        <div className="bg-surface text-ink border border-line rounded-lg w-full h-[88vh] flex flex-col relative overflow-hidden">
+        <div className={clsx(density.shell, 'bg-surface text-ink border border-line rounded-lg w-full h-[88vh] flex flex-col relative overflow-hidden')}>
           {/* Barra superior: menú de acciones y cierre */}
-          <div className="flex shrink-0 items-center justify-end gap-1 border-b border-line px-4 py-2">
+          <div className={clsx(density.toolbar, 'flex shrink-0 items-center justify-end gap-1 border-b border-line px-4 py-2')}>
             <div className="relative">
               <button
                 type="button"
@@ -2845,7 +2846,7 @@ export default function PipelineVentasPage() {
             className="flex min-h-0 flex-col overflow-hidden shrink-0 md:flex-row lg:h-full"
           >
             {/* Navegación lateral vertical + contenido */}
-              <nav aria-label="Secciones de la oportunidad" className={clsx('flex shrink-0 gap-1 overflow-x-auto border-b border-line p-3 transition-[width] duration-150 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r', railCollapsed ? 'md:w-16' : 'md:w-64')}>
+              <nav aria-label="Secciones de la oportunidad" className={clsx(density.rail, !railCollapsed && density.railExpanded, 'flex shrink-0 gap-1 overflow-x-auto border-b border-line p-3 transition-[width] duration-150 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r', railCollapsed ? 'md:w-16' : 'md:w-64')}>
                 <button
                   type="button"
                   onClick={toggleRail}
@@ -2888,7 +2889,7 @@ export default function PipelineVentasPage() {
                 })}
               </nav>
 
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col px-6 pt-5">
+            <div className={clsx(density.summary, 'flex min-h-0 min-w-0 flex-1 flex-col px-6 pt-5')}>
             {/* Título Principal Editable Inline (Tipografía estandarizada t-page) */}
             <div className="flex shrink-0 items-center justify-between pb-1">
               {isEditingTitle ? (
@@ -2923,7 +2924,7 @@ export default function PipelineVentasPage() {
               )}
             </div>
 
-            <div className="shrink-0 space-y-0.5 pb-5 text-xs text-ink-muted">
+            <div className={clsx(density.metadata, 'shrink-0 space-y-0.5 pb-5 text-xs text-ink-muted')}>
               {esOportunidadPerdida(selectedOp) && (
                 <div className="flex flex-wrap items-center gap-2 pb-1.5">
                   <StatusBadge tone="danger">Perdida</StatusBadge>
@@ -4041,7 +4042,7 @@ export default function PipelineVentasPage() {
               <OpportunityActivity key={selectedOp.id} sellerName={currentUser?.nombre} onTabChange={(tab) => setActivityTab({ id: selectedOp.id, tab })} onClose={handleCloseOportunidad} supabase={supabase} opportunityId={selectedOp.id} contactName={selectedOp.cliente?.nombre} opportunityCode={selectedOp.codigo}>
               <div className="flex-1 flex flex-col gap-3 overflow-hidden">
                 {/* Header de Actividad con tipografía estandarizada */}
-                <div className="flex items-center justify-between border-b border-line px-5 py-3">
+                <div className={clsx(density.activityHeader, 'flex items-center justify-between border-b border-line px-5 py-3')}>
                   <div className="flex items-center gap-2">
                     <h3 className="t-section text-ink flex items-center gap-2">
                       <MessageSquare className="w-4 h-4 text-accent-ink" />
@@ -4072,7 +4073,7 @@ export default function PipelineVentasPage() {
 
                 {/* Feed de Actividades & Comentarios con Scroll Completo y Auto-Scroll al final */}
                 <div
-                  className="flex-1 overflow-y-auto space-y-3 px-5 text-sm scrollbar-thin relative"
+                  className={clsx(density.activityFeed, 'flex-1 overflow-y-auto space-y-3 px-5 text-sm scrollbar-thin relative')}
                   ref={activityScrollRef}
                   onScroll={handleActivityScroll}
                 >
@@ -4275,7 +4276,7 @@ export default function PipelineVentasPage() {
 
               {/* Input de Comentarios en el Fondo del Panel Lateral */}
               {!whatsappTabOpen && (
-              <div className="border-t border-line px-5 py-3 relative text-sm" ref={mentionRef}>
+              <div className={clsx(density.composer, 'border-t border-line px-5 py-3 relative text-sm')} ref={mentionRef}>
                 {mentionMenuOpen && filteredMentionUsers.length > 0 && (
                   <div className="absolute bottom-full mb-3 left-0 right-0 bg-surface border border-line rounded-lg shadow-lg z-50 overflow-hidden">
                     <div className="p-2.5 bg-surface-muted text-ink-muted font-semibold text-xs border-b border-line flex justify-between items-center">
