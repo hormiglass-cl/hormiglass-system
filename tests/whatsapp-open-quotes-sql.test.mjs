@@ -24,7 +24,7 @@ test('service RPC: disposable database, no remote connections', async t => {
     started = true;
     const files = readdirSync(migrations);
     const base = dependencies.map(name => join(migrations, files.find(file => file.endsWith(`_whatsapp_${name}.sql`))));
-    const feature = files.filter(file => /_whatsapp_open_quotes(?:_customer_v1)?\.sql$/.test(file)).sort().map(file => join(migrations, file));
+    const feature = files.filter(file => /_whatsapp_(?:open_quotes(?:_customer_v1|_lead_only)?|client_contact_association)\.sql$/.test(file)).sort().map(file => join(migrations, file));
     execFileSync('psql', [...args, '-f', 'tests/fixtures/whatsapp-events-schema.sql', '-c',
       'ALTER TABLE public.oportunidades ADD COLUMN perdida_at timestamptz;'], opts);
     // Base migrations reuse names in pg_temp; each runs in its own session.
@@ -80,6 +80,20 @@ test('service RPC: disposable database, no remote connections', async t => {
     });
     await t.test('S3: conflicting registered links, including historical or reassigned sales, disclose nothing', () => {
       for (const id of ['conflict', 'conflict-episodes', 'conflict-opportunity']) expect(id, { error: 'ambiguous_customer' });
+    });
+    await t.test('a contact the CRM associated by phone stays customer_not_linked for the bot', () => {
+      for (const rpc of ['whatsapp_open_quotes', 'whatsapp_open_quotes_customer_v1']) {
+        const { status, stdout, stderr } = spawnSync('psql', [...args, '-c', 'BEGIN;', '-c',
+          `INSERT INTO clientes (id,nombre,rut,telefono) VALUES ('10000000-0000-4000-8000-000000000009','Phone only','P','+56 9 7777 6666');
+           INSERT INTO cotizaciones (id,numero_cotizacion,cliente_id,estado) VALUES ('30000000-0000-4000-8000-000000000009','COT-0099','10000000-0000-4000-8000-000000000009','enviada');
+           INSERT INTO whatsapp_contacts (contact_id,phone) VALUES ('phone-associated','+56977776666');`,
+          '-c', "SELECT customer_source FROM whatsapp_contacts WHERE contact_id='phone-associated';",
+          '-c', 'SET LOCAL ROLE service_role;', '-c', `SELECT public.${rpc}('phone-associated');`, '-c', 'ROLLBACK;'], opts);
+        assert.equal(snapshot(), before);
+        assert.equal(stderr, '');
+        assert.equal(status, 0);
+        assert.deepEqual(stdout.trim().split('\n'), ['phone', '{"error": "customer_not_linked"}']);
+      }
     });
     const customerRpc = 'whatsapp_open_quotes_customer_v1';
     const readCustomer = (sql, id = 'wa-prod-contact-30') => {
