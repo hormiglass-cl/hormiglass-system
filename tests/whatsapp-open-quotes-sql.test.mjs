@@ -24,7 +24,7 @@ test('service RPC: disposable database, no remote connections', async t => {
     started = true;
     const files = readdirSync(migrations);
     const base = dependencies.map(name => join(migrations, files.find(file => file.endsWith(`_whatsapp_${name}.sql`))));
-    const feature = files.filter(file => /_whatsapp_(?:open_quotes(?:_customer_v1|_lead_only)?|client_contact_association)\.sql$/.test(file)).sort().map(file => join(migrations, file));
+    const feature = files.filter(file => /_whatsapp_(?:open_quotes(?:_customer_v1|_lead_only|_open_sales)?|client_contact_association)\.sql$/.test(file)).sort().map(file => join(migrations, file));
     execFileSync('psql', [...args, '-f', 'tests/fixtures/whatsapp-events-schema.sql', '-c',
       'ALTER TABLE public.oportunidades ADD COLUMN perdida_at timestamptz;'], opts);
     // Base migrations reuse names in pg_temp; each runs in its own session.
@@ -80,6 +80,21 @@ test('service RPC: disposable database, no remote connections', async t => {
     });
     await t.test('S3: conflicting registered links, including historical or reassigned sales, disclose nothing', () => {
       for (const id of ['conflict', 'conflict-episodes', 'conflict-opportunity']) expect(id, { error: 'ambiguous_customer' });
+    });
+    await t.test('a quote of a lost sale or a sale past the commercial stages is no longer listed', () => {
+      const sale = '20000000-0000-4000-8000-000000000001';
+      const read = update => {
+        const { status, stdout, stderr } = spawnSync('psql', [...args, '-c', 'BEGIN;', '-c', update,
+          '-c', 'SET LOCAL ROLE service_role;', '-c', "SELECT public.whatsapp_open_quotes('wa-prod-contact-30');", '-c', 'ROLLBACK;'], opts);
+        assert.equal(snapshot(), before);
+        assert.equal(stderr, '');
+        assert.equal(status, 0);
+        return JSON.parse(stdout).quotes.map(row => row.quote_ref);
+      };
+      const [manual, ofSale] = quotes.map(row => row.quote_ref);
+      for (const stage of ['nueva', 'pagada', 'programada']) assert.deepEqual(read(`UPDATE oportunidades SET estado_pipeline='${stage}' WHERE id='${sale}'`), [manual, ofSale]);
+      for (const stage of ['entregada', 'prod_fabricacion', 'rev_stock', 'prod_finalizado']) assert.deepEqual(read(`UPDATE oportunidades SET estado_pipeline='${stage}' WHERE id='${sale}'`), [manual]);
+      assert.deepEqual(read(`UPDATE oportunidades SET perdida_at=now() WHERE id='${sale}'`), [manual]);
     });
     await t.test('a contact the CRM associated by phone stays customer_not_linked for the bot', () => {
       for (const rpc of ['whatsapp_open_quotes', 'whatsapp_open_quotes_customer_v1']) {
