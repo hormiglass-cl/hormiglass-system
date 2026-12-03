@@ -786,6 +786,51 @@ describe('grouped contact inbox', () => {
     assert.deepEqual(requests, [{ action: 'create', conversation_id: 'choice-dos', title: 'Radier', sale_type: 'Instalación', modality: 'instalacion', due_date: null }]);
     assert.deepEqual(posts, []);
   });
+  test('S5: the client card lists every sale of the client and creates a CRM-only sale while the chat serves another', { timeout: 30000 }, async t => {
+    const open = await openInbox();
+    const { page, row, card, posts } = await open(t, { width: 1440, height: 900 }, '#conversacion=group-uno');
+    await check(row(ana)).toBeVisible();
+    await showContacts(page);
+    await check(row(groupedName)).toHaveAttribute('aria-pressed', 'true');
+    const sale = (opportunity_id, code, title, stage, extra = {}) => ({ opportunity_id, code, title, stage, lost: false, serving: false, ...extra });
+    await page.evaluate(sales => {
+      window.inboxFixture.clientSales.group = { customer_id: 'client-1', opportunities: sales };
+      window.dispatchEvent(new Event('focus'));
+    }, [sale('new-sale', 'OP-NEW', 'Venta nueva', 'nueva'), sale('sale-uno', 'OP-1', 'Venta uno', 'nueva', { serving: true }),
+      sale('won-sale', 'OP-OLD', 'Venta antigua', 'entregada'), sale('lost-sale', 'OP-LOST', 'Venta perdida', 'nueva', { lost: true })]);
+    const sales = card.getByRole('region', { name: 'Oportunidades del cliente' });
+    await check(sales.getByRole('heading', { level: 4 })).toHaveText(['OP-NEWVenta nueva', 'OP-1Venta uno', 'OP-OLDVenta antigua', 'OP-LOSTVenta perdida']);
+    await check(sales.getByRole('region', { name: 'OP-1 · Venta uno' })).toContainText('Atiende este chat');
+    await check(sales.getByText('Atiende este chat')).toHaveCount(1);
+    await check(sales.getByRole('region', { name: 'OP-OLD · Venta antigua' })).toContainText('Venta Aprobada');
+    await check(sales.getByRole('region', { name: 'OP-LOST · Venta perdida' })).toContainText('Perdida');
+    await check(sales.getByRole('region', { name: 'OP-NEW · Venta nueva' }).getByRole('link', { name: 'Abrir oportunidad' }))
+      .toHaveAttribute('href', '/ventas?oportunidad=new-sale');
+    // The linked sale keeps its notice status and captured data.
+    await check(sales.getByRole('region', { name: 'OP-1 · Venta uno' })).toContainText('El asistente capturó');
+
+    const requests = [];
+    await page.route('**/api/integrations/whatsapp/contact-opportunity', route => { requests.push(route.request().postDataJSON()); return route.abort(); });
+    await card.getByRole('button', { name: 'Crear oportunidad', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Crear oportunidad' });
+    await check(dialog).toContainText('El asistente de WhatsApp sigue atendiendo OP-1.');
+    await check(dialog.getByLabel('Conversación de WhatsApp')).toHaveCount(0);
+    const readsBefore = await page.evaluate(() => window.inboxFixture.reads.filter(read => read === 'whatsapp_contact_client_opportunities:group').length);
+    await dialog.getByLabel('Título de la oportunidad').fill('Otra obra');
+    await dialog.getByRole('button', { name: 'Crear oportunidad', exact: true }).click();
+    await check(dialog).toHaveCount(0);
+    const inserts = await page.evaluate(() => window.inboxFixture.inserts);
+    assert.equal(inserts.length, 1);
+    const [row0] = inserts[0].rows;
+    assert.match(row0.codigo, /^OP-2026-\d{4}$/);
+    assert.deepEqual({ ...row0, codigo: undefined, fecha_inicio: undefined }, { codigo: undefined, fecha_inicio: undefined, titulo: 'Otra obra', cliente_id: 'client-1',
+      tipo_venta: 'Instalación', origen: 'WhatsApp', modalidad_requerimiento: 'instalacion', estado_pipeline: 'nueva', fecha_limite: null,
+      monto_abonado: 0, asignado_a: null, productos: [] });
+    await check.poll(() => page.evaluate(() => window.inboxFixture.reads.filter(read => read === 'whatsapp_contact_client_opportunities:group').length))
+      .toBeGreaterThan(readsBefore);
+    assert.deepEqual(requests, [], 'a CRM-only sale never notifies the assistant');
+    assert.deepEqual(posts, []);
+  });
   test('S3d.2: in-flight commands and feedback stay with their selected cases', { timeout: 30000 }, async t => {
     const open = await openInbox();
     const { page, row, card, posts } = await open(t, { width: 1440, height: 900 }, '', [

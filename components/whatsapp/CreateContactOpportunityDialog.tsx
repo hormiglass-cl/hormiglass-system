@@ -6,6 +6,8 @@ import { Button, Dialog, Field, TextInput } from '../ui/crm';
 import { useAjuste } from '../../lib/ajustes';
 import { contactLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
 import type { LinkNotice, Modality } from '../../lib/integrations/whatsapp/contact-opportunity';
+import type { createClient } from '../../lib/supabase/client';
+import { newSaleRow } from '../../lib/whatsapp/client-sales';
 
 const ROUTE = '/api/integrations/whatsapp/contact-opportunity';
 const refusals: Record<string, string> = {
@@ -32,10 +34,17 @@ async function post(payload: Record<string, unknown>): Promise<{ ok: true } | { 
   }
 }
 
-/** Same fields as the «Nueva oportunidad» form in Ventas; the customer comes from the conversation. */
-export function CreateContactOpportunityDialog({ conversation, episodeIds, open, onClose, onCreated }: {
+/** A sale created only in the CRM: the chat keeps serving its current sale and the assistant is not notified. */
+export type PlainSale = { supabase: ReturnType<typeof createClient>; customerId: string; sellerId: string | null; servingCode?: string };
+
+/**
+ * Same fields as the «Nueva oportunidad» form in Ventas; the customer comes from the conversation.
+ * Without `plain`, the sale is linked to the chat and the assistant is notified; with it, it is only created.
+ */
+export function CreateContactOpportunityDialog({ conversation, episodeIds, plain, open, onClose, onCreated }: {
   conversation: Pick<ConversationSummary, 'contact_name' | 'phone'> & Partial<Pick<ConversationSummary, 'conversation_id'>>;
   episodeIds?: string[];
+  plain?: PlainSale;
   open: boolean;
   onClose: () => void;
   onCreated: () => void;
@@ -44,7 +53,7 @@ export function CreateContactOpportunityDialog({ conversation, episodeIds, open,
   const tiposVenta = useAjuste('tipos_venta').valor.lista;
   const [title, setTitle] = useState('');
   const [episodeChoice, setEpisodeChoice] = useState('');
-  const episode = episodeIds === undefined ? conversation.conversation_id
+  const episode = plain ? 'crm' : episodeIds === undefined ? conversation.conversation_id
     : episodeChoice ? (episodeIds.includes(episodeChoice) ? episodeChoice : undefined)
     : episodeIds.length === 1 ? episodeIds[0] : undefined;
   const [saleType, setSaleType] = useState('Instalación');
@@ -63,11 +72,22 @@ export function CreateContactOpportunityDialog({ conversation, episodeIds, open,
     if (!title.trim() || !episode || saving) return;
     setSaving(true);
     setError('');
-    const result = await post({ action: 'create', conversation_id: episode, title, sale_type: saleType, modality, due_date: dueDate || null });
-    setSaving(false);
-    if (!result.ok) {
-      setError(refusal(result.error));
-      return;
+    if (plain) {
+      const { error: failure } = await plain.supabase.from('oportunidades').insert([newSaleRow({
+        title: title.trim(), customerId: plain.customerId, sellerId: plain.sellerId, saleType, modality, dueDate: dueDate || null, origin: 'WhatsApp',
+      })]);
+      setSaving(false);
+      if (failure) {
+        setError('No se pudo crear la oportunidad. Intenta nuevamente.');
+        return;
+      }
+    } else {
+      const result = await post({ action: 'create', conversation_id: episode, title, sale_type: saleType, modality, due_date: dueDate || null });
+      setSaving(false);
+      if (!result.ok) {
+        setError(refusal(result.error));
+        return;
+      }
     }
     setTitle('');
     setDueDate('');
@@ -76,7 +96,9 @@ export function CreateContactOpportunityDialog({ conversation, episodeIds, open,
 
   const selectClass = 'hg-field cursor-pointer appearance-none pr-8 transition-colors';
   return <Dialog open={open} onClose={close} title="Crear oportunidad"
-    description="Se crea en Ventas a tu nombre y se envía un aviso al asistente de WhatsApp."
+    description={plain
+      ? `Se crea en Ventas a tu nombre. ${plain.servingCode ? `El asistente de WhatsApp sigue atendiendo ${plain.servingCode}.` : 'No se envía aviso al asistente de WhatsApp.'}`
+      : 'Se crea en Ventas a tu nombre y se envía un aviso al asistente de WhatsApp.'}
     footer={<div className="flex w-full flex-col gap-2 sm:flex-row sm:justify-end">
       <Button onClick={close}>Cancelar</Button>
       <Button variant="primary" type="submit" form={formId} disabled={saving || !title.trim() || !episode}
@@ -87,7 +109,7 @@ export function CreateContactOpportunityDialog({ conversation, episodeIds, open,
         <div className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><dt className="t-caption">Cliente</dt><dd className="font-semibold">{contactLabel(conversation)}</dd></div>
         {conversation.phone && <div className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><dt className="t-caption">Teléfono</dt><dd className="t-num font-semibold">{conversation.phone}</dd></div>}
       </dl>
-      {episodeIds && (episodeIds.length > 1 || !episode) && <Field label="Conversación de WhatsApp" required>
+      {!plain && episodeIds && (episodeIds.length > 1 || !episode) && <Field label="Conversación de WhatsApp" required>
         {props => <select {...props} className={selectClass} required value={episode ?? ''} onChange={event => setEpisodeChoice(event.target.value)}>
           <option value="">Selecciona una conversación</option>
           {episodeIds.map(id => <option key={id} value={id}>{id}</option>)}

@@ -91,6 +91,7 @@ import { KanbanCard } from '../../components/ventas/KanbanCard';
 import { ComisionComercialSection, montoComision } from '../../components/ventas/ComisionComercialSection';
 import { CapturedDataPending, OpportunityActivity } from '../../components/whatsapp/OpportunityActivity';
 import { linkToClientChat } from '../../lib/whatsapp/contact-opportunity-client';
+import { newSaleRow } from '../../lib/whatsapp/client-sales';
 import { LeadRecordSection } from '../../components/whatsapp/LeadRecordPanel';
 import { useConfirm, useToast } from '../../components/ui/feedback';
 import { useBreadcrumb } from '../../lib/context/BreadcrumbContext';
@@ -2417,26 +2418,13 @@ export default function PipelineVentasPage() {
     e.preventDefault();
     if (!nuevoTitulo || !nuevoClienteId) return;
 
-    const newCode = `OP-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-    const today = new Date().toISOString().split('T')[0];
-
     const validUserId = (currentUser?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(currentUser.id)) ? currentUser.id : null;
     const validClienteId = (nuevoClienteId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(nuevoClienteId)) ? nuevoClienteId : null;
 
-    const payload = {
-      codigo: newCode,
-      titulo: nuevoTitulo,
-      cliente_id: validClienteId,
-      tipo_venta: nuevoTipoVenta || 'Instalación',
-      origen: nuevoOrigen.trim() || null,
-      modalidad_requerimiento: nuevaModalidadRequerimiento,
-      estado_pipeline: 'nueva' as const,
-      fecha_inicio: today,
-      fecha_limite: nuevaFechaLimite || null,
-      monto_abonado: 0,
-      asignado_a: validUserId,
-      productos: [],
-    };
+    const payload = { ...newSaleRow({
+      title: nuevoTitulo, customerId: validClienteId as string, sellerId: validUserId, saleType: nuevoTipoVenta,
+      modality: nuevaModalidadRequerimiento, dueDate: nuevaFechaLimite || null, origin: nuevoOrigen.trim() || null,
+    }), cliente_id: validClienteId };
 
     try {
       const { data, error } = await supabase

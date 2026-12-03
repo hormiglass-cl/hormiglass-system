@@ -4,7 +4,9 @@ import { ArrowUpRight, Receipt } from 'lucide-react';
 import type { createClient } from '../../lib/supabase/client';
 import { handoffLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
 import type { ContactCase, InboxContact } from '../../lib/whatsapp/contact-inbox';
-import { Button, CodeStamp, Dialog } from '../ui/crm';
+import { Button, CodeStamp, Dialog, StatusBadge } from '../ui/crm';
+import { ETAPAS_PIPELINE, useAjuste } from '../../lib/ajustes';
+import type { ClientSale } from '../../lib/whatsapp/client-sales';
 import { LinkNoticeStatus } from './CreateContactOpportunityDialog';
 import { RealConversationCapturedLead } from './RealConversationCapturedLead';
 import type { HandoffAction } from './HandoffControl';
@@ -12,25 +14,58 @@ import type { HandoffAction } from './HandoffControl';
 export const cardActionClass = 'flex min-h-11 items-center justify-center gap-1.5 rounded-control border px-3 py-2 text-center font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
 type Supabase = ReturnType<typeof createClient>;
 
+function SaleLinks({ id, canQuote }: { id: string; canQuote: boolean }) {
+  const href = `/ventas?oportunidad=${encodeURIComponent(id)}`;
+  return <div className="mx-4 mb-4 grid gap-2">
+    <Link href={href} prefetch={false} className={`${cardActionClass} border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
+      Abrir oportunidad <ArrowUpRight size={16} aria-hidden />
+    </Link>
+    {canQuote && <Link href={`${href}&tab=cotizaciones`} prefetch={false} className={`${cardActionClass} border-line text-ink hover:bg-surface-muted`}>
+      <Receipt size={16} aria-hidden /> Cotizar
+    </Link>}
+  </div>;
+}
+
 export function OpportunityDetails({ conversation, supabase, canQuote, canRetry, onRefresh }: {
   conversation: ConversationSummary; supabase: Supabase; canQuote: boolean; canRetry: boolean; onRefresh: () => void;
 }) {
   const id = conversation.opportunity_id;
   if (!id) return null;
-  const href = `/ventas?oportunidad=${encodeURIComponent(id)}`;
   const notice = conversation.opportunity_link?.notice;
   return <>
     {canRetry && notice && <LinkNoticeStatus key={`notice:${id}`} opportunityId={id} notice={notice} onRefresh={onRefresh} />}
-    <div className="mx-4 mb-4 grid gap-2">
-      <Link href={href} prefetch={false} className={`${cardActionClass} border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
-        Abrir oportunidad <ArrowUpRight size={16} aria-hidden />
-      </Link>
-      {canQuote && <Link href={`${href}&tab=cotizaciones`} prefetch={false} className={`${cardActionClass} border-line text-ink hover:bg-surface-muted`}>
-        <Receipt size={16} aria-hidden /> Cotizar
-      </Link>}
-    </div>
+    <SaleLinks id={id} canQuote={canQuote} />
     <RealConversationCapturedLead key={id} supabase={supabase} opportunityId={id} />
   </>;
+}
+
+/**
+ * Every sale of the contact's client, newest first. The chat belongs to the client, so the card is
+ * not limited to the sale the assistant serves; that one is marked. Linked sales keep their notice
+ * status and captured data.
+ */
+export function ClientSalesSection({ sales, contexts, supabase, canQuote, canManage, onRefresh }: {
+  sales: ClientSale[]; contexts: ConversationSummary[]; supabase: Supabase; canQuote: boolean; canManage: boolean; onRefresh: () => void;
+}) {
+  const names = useAjuste('pipeline_etapas').valor.nombres;
+  const stageLabel = (stage: string | null) => (stage && (names[stage]?.trim() || ETAPAS_PIPELINE.find(item => item.id === stage)?.label)) || stage || 'Sin etapa';
+  return <section aria-label="Oportunidades del cliente" className="pb-2">
+    <h3 className="t-section px-4 pb-2">Oportunidades del cliente</h3>
+    {sales.length === 0 && <p className="t-caption px-4 pb-3">Este cliente todavía no tiene oportunidades.</p>}
+    {sales.map(sale => {
+      const linked = contexts.find(item => item.opportunity_id === sale.opportunity_id);
+      return <section key={sale.opportunity_id} aria-label={`${sale.code} · ${sale.title}`} className="border-t border-line-subtle pt-3">
+        <h4 className="space-x-2 px-4 font-semibold"><CodeStamp>{sale.code}</CodeStamp><span>{sale.title}</span></h4>
+        <p className="flex flex-wrap gap-1.5 px-4 pb-3 pt-1.5">
+          {sale.serving && <StatusBadge tone="success">Atiende este chat</StatusBadge>}
+          <StatusBadge tone={sale.lost ? 'danger' : 'neutral'} icon={false}>{sale.lost ? 'Perdida' : stageLabel(sale.stage)}</StatusBadge>
+        </p>
+        {linked
+          ? <OpportunityDetails conversation={linked} supabase={supabase} canQuote={canQuote} canRetry={canManage} onRefresh={onRefresh} />
+          : <SaleLinks id={sale.opportunity_id} canQuote={canQuote} />}
+      </section>;
+    })}
+  </section>;
 }
 
 type Feedback = { tone: 'alert' | 'status'; text: string };
@@ -152,12 +187,15 @@ function ContactCases({ cases, opportunities, supabase, onRefresh }: {
   </section>;
 }
 
-export function ContactConversationCards({ contact, single, supabase, canQuote, canManage, onRefresh }: {
+export function ContactConversationCards({ contact, single, sales, supabase, canQuote, canManage, onRefresh }: {
   contact: InboxContact; single?: ConversationSummary; supabase: Supabase; canQuote: boolean; canManage: boolean; onRefresh: () => void;
+  /** All the client's sales; without it (still loading or unavailable) only the linked ones are listed. */
+  sales?: ClientSale[];
 }) {
   const opportunities = contact.contexts.filter(item => item.opportunity_id !== null);
   return <>
-    {!single && opportunities.length > 0 && <section aria-label="Oportunidades" className="pb-2">
+    {sales && <ClientSalesSection sales={sales} contexts={opportunities} supabase={supabase} canQuote={canQuote} canManage={canManage} onRefresh={onRefresh} />}
+    {!sales && !single && opportunities.length > 0 && <section aria-label="Oportunidades" className="pb-2">
       <h3 className="t-section px-4 pb-2">Oportunidades</h3>
       {opportunities.map(item => <section key={item.opportunity_id} aria-label={[item.code, item.title].filter(Boolean).join(' · ') || `Oportunidad ${item.opportunity_id}`}
         className="border-t border-line-subtle pt-3">

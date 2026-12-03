@@ -1,4 +1,4 @@
-import { useState, type Ref } from 'react';
+import { useEffect, useState, type Ref } from 'react';
 import { Link2, Plus, X } from 'lucide-react';
 import type { createClient } from '../../lib/supabase/client';
 import { contactLabel, type ConversationSummary } from '../../lib/whatsapp/conversations';
@@ -8,8 +8,27 @@ import { ContactAvatar } from './ChatPrimitives';
 import { CreateContactOpportunityDialog } from './CreateContactOpportunityDialog';
 import { LinkExistingOpportunityDialog, type ExistingLinkReceipt } from './LinkExistingOpportunityDialog';
 import { cardActionClass, ContactConversationCards, OpportunityDetails } from './ContactConversationCards';
+import { readClientSales, type ClientSales } from '../../lib/whatsapp/client-sales';
 
-export function RealConversationDetails({ conversation, contact, supabase, canQuote, canCreateOpportunity, onOpportunityCreated, titleId, closeRef, onClose }: {
+/** The contact's client sales; re-read on `revision` and when the window regains focus (a sale created in Ventas). */
+function useClientSales(supabase: ReturnType<typeof createClient>, contactId: string | undefined, revision: number) {
+  const [result, setResult] = useState<ClientSales | null>(null);
+  const [focus, setFocus] = useState(0);
+  useEffect(() => {
+    const refresh = () => setFocus(value => value + 1);
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
+  useEffect(() => {
+    if (!contactId) return;
+    let active = true;
+    void readClientSales(supabase, contactId).then(value => { if (active) setResult(value); });
+    return () => { active = false; };
+  }, [supabase, contactId, revision, focus]);
+  return contactId ? result : null;
+}
+
+export function RealConversationDetails({ conversation, contact, supabase, canQuote, canCreateOpportunity, onOpportunityCreated, titleId, closeRef, onClose, revision = 0, sellerId = null }: {
   conversation?: ConversationSummary;
   contact?: InboxContact;
   supabase: ReturnType<typeof createClient>;
@@ -21,6 +40,9 @@ export function RealConversationDetails({ conversation, contact, supabase, canQu
   titleId: string;
   closeRef: Ref<HTMLButtonElement>;
   onClose: () => void;
+  /** Changes when the inbox re-reads; the client's sales are read again. */
+  revision?: number;
+  sellerId?: string | null;
 }) {
   const identity = contact ?? conversation!;
   const { phone } = identity;
@@ -30,7 +52,13 @@ export function RealConversationDetails({ conversation, contact, supabase, canQu
   const [linking, setLinking] = useState(false);
   const [receipt, setReceipt] = useState<ExistingLinkReceipt>();
   const canCreate = contact ? contact.episode_ids.length > 0 && contact.opportunity_link?.can_create : conversation?.opportunity_link?.can_create;
-  const multipleOpportunities = !conversation && contact?.contexts.some(item => item.opportunity_id !== null);
+  const clientSales = useClientSales(supabase, contact?.contact_id, revision);
+  // With the full list of the client's sales, it replaces the single linked-sale summary.
+  const fullList = !!clientSales;
+  const multipleOpportunities = fullList || (!conversation && contact?.contexts.some(item => item.opportunity_id !== null));
+  // A sale the chat cannot serve yet is still created in the CRM, without notifying the assistant.
+  const plain = !canCreate && clientSales?.customerId
+    ? { supabase, customerId: clientSales.customerId, sellerId, servingCode: clientSales.sales.find(sale => sale.serving)?.code } : undefined;
   return <section aria-labelledby={titleId} className="flex h-full min-h-0 min-w-0 flex-col bg-surface">
     <div className="flex h-15 shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted pl-4 pr-2 text-ink">
       <h2 id={titleId} className="truncate text-base font-semibold">Ficha del cliente</h2>
@@ -58,15 +86,15 @@ export function RealConversationDetails({ conversation, contact, supabase, canQu
           <dd className="min-w-0 text-right font-medium">{assignedName}</dd>
         </div>}
       </dl>}
-      {canCreateOpportunity && canCreate && <div className="mx-4 mb-4 grid gap-2">
+      {canCreateOpportunity && (canCreate || plain) && <div className="mx-4 mb-4 grid gap-2">
         <button type="button" onClick={() => setCreating(true)} className={`${cardActionClass} cursor-pointer border-accent-line bg-accent-soft text-accent-ink hover:bg-accent-line`}>
           <Plus size={16} aria-hidden /> Crear oportunidad
         </button>
-        {contact && <button type="button" onClick={() => setLinking(true)} className={`${cardActionClass} cursor-pointer border-line bg-surface hover:bg-surface-muted`}>
+        {contact && canCreate && <button type="button" onClick={() => setLinking(true)} className={`${cardActionClass} cursor-pointer border-line bg-surface hover:bg-surface-muted`}>
           <Link2 size={16} aria-hidden /> Vincular oportunidad existente
         </button>}
         {/* Mounted only while open: it reads the sale types setting. */}
-        {creating && <CreateContactOpportunityDialog conversation={identity} episodeIds={contact?.episode_ids} open onClose={() => setCreating(false)}
+        {creating && <CreateContactOpportunityDialog conversation={identity} episodeIds={contact?.episode_ids} plain={plain} open onClose={() => setCreating(false)}
           onCreated={() => { setCreating(false); onOpportunityCreated(); }} />}
       </div>}
       {linking && contact && <LinkExistingOpportunityDialog contactId={contact.contact_id} episodeIds={contact.episode_ids} onClose={() => setLinking(false)}
@@ -76,8 +104,8 @@ export function RealConversationDetails({ conversation, contact, supabase, canQu
         <p>ID del evento: <code>{receipt.eventId}</code></p>
         <p>ID de la oportunidad: <code>{receipt.opportunityId}</code></p>
       </div>}
-      {conversation && <OpportunityDetails conversation={conversation} supabase={supabase} canQuote={canQuote} canRetry={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
-      {contact && <ContactConversationCards contact={contact} single={conversation} supabase={supabase} canQuote={canQuote} canManage={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
+      {conversation && !fullList && <OpportunityDetails conversation={conversation} supabase={supabase} canQuote={canQuote} canRetry={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
+      {contact && <ContactConversationCards contact={contact} single={conversation} sales={clientSales?.sales} supabase={supabase} canQuote={canQuote} canManage={canCreateOpportunity} onRefresh={onOpportunityCreated} />}
     </div>
   </section>;
 }

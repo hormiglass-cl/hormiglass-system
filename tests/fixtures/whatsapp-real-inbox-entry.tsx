@@ -49,6 +49,9 @@ export const fixture = {
   releaseLead: null as (() => void) | null,
   contactRows: [] as Record<string, unknown>[], contactHistory: {} as Record<string, unknown>,
   contactChat: { owner: 'bot', holder_name: null as string | null, can_take: true, can_release: false, last_command: null },
+  /** `whatsapp_contact_client_opportunities` by contact; a missing entry reads as unavailable (null). */
+  clientSales: {} as Record<string, unknown>,
+  inserts: [] as { table: string; rows: unknown }[],
 };
 Object.assign(window, { inboxFixture: fixture });
 
@@ -65,6 +68,7 @@ export const createClient = () => ({
       case 'whatsapp_contact_inbox': return { data: fixture.failList ? null : [...fixture.contactRows, ...fixture.conversations.map(legacy => ({ kind: 'legacy', legacy }))], error: fixture.failList ? {} : null };
       case 'whatsapp_contact_history': return { data: fixture.contactHistory[args!.p_contact_id!] ?? null, error: null };
       case 'whatsapp_contact_inbox_chat_state': return { data: fixture.contactChat, error: null };
+      case 'whatsapp_contact_client_opportunities': return { data: fixture.clientSales[args!.p_contact_id!] ?? null, error: null };
       case 'whatsapp_conversation_chat_state': return { data: row && { owner: row.owner, holder_name: row.holder_name, can_take: true, can_release: false, last_command: null, handoff: row.handoff, can_manage_handoff: true }, error: null };
       case 'whatsapp_episode_handoff_state': {
         const handoff = fixture.contactRows.flatMap(contact => (contact.handoffs as (NonNullable<ConversationSummary['handoff']> & {
@@ -88,6 +92,7 @@ export const createClient = () => ({
     }
   },
   from(table: string) {
+    if (table === 'oportunidades') return { insert: async (rows: unknown) => { fixture.inserts.push({ table, rows }); return { data: null, error: null }; } };
     if (table !== 'ajustes_sistema') throw new Error(`Unexpected table: ${table}`);
     return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
   },
