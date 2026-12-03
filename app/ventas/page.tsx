@@ -90,6 +90,7 @@ import { CodeStamp, StatusBadge, Button, Dialog, Field, TextInput, Select } from
 import { KanbanCard } from '../../components/ventas/KanbanCard';
 import { ComisionComercialSection, montoComision } from '../../components/ventas/ComisionComercialSection';
 import { CapturedDataPending, OpportunityActivity } from '../../components/whatsapp/OpportunityActivity';
+import { linkToClientChat } from '../../lib/whatsapp/contact-opportunity-client';
 import { LeadRecordSection } from '../../components/whatsapp/LeadRecordPanel';
 import { useConfirm, useToast } from '../../components/ui/feedback';
 import { useBreadcrumb } from '../../lib/context/BreadcrumbContext';
@@ -2447,6 +2448,10 @@ export default function PipelineVentasPage() {
       if (!error && data) {
         setOportunidades([data as OportunidadVenta, ...oportunidades]);
         setShowNewOpModal(false);
+        // The client's WhatsApp chat follows its newest open sale; nothing happens when there is none.
+        void linkToClientChat(supabase, data.id)
+          .then(linked => { if (linked) toast({ message: 'La oportunidad quedó vinculada al chat de WhatsApp del cliente.', tone: 'success' }); })
+          .catch(reason => toast({ message: reason instanceof Error ? reason.message : 'No se pudo vincular el chat de WhatsApp.', tone: 'warning' }));
         setNuevoTitulo('');
         setNuevoClienteId('');
         setNuevaFechaLimite('');

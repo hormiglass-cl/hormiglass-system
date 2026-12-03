@@ -2,25 +2,11 @@
 
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Button, Dialog, Field } from '../ui/crm';
+import { postContactOpportunity } from '../../lib/whatsapp/contact-opportunity-client';
 
-const endpoint = '/api/integrations/whatsapp/contact-opportunity';
 type Candidate = { opportunity_id: string; code: string; title: string };
 export type ExistingLinkReceipt = { opportunityId: string; eventId: string; botResult: 'applied' | 'duplicate' | null };
-const refusals: Record<string, string> = {
-  forbidden: 'Solo la persona vendedora asignada o un administrador puede vincular esta oportunidad.',
-  contact_not_linked: 'Esta conversación no tiene un cliente registrado. No se realizó el vínculo.',
-  opportunity_exists: 'El vínculo o la oportunidad ya no está disponible. Actualiza la ficha para revisar su estado.',
-  ambiguous_customer: 'El contacto tiene vínculos con más de un cliente. No se realizó el vínculo.',
-  phone_required: 'Falta un teléfono válido en el contacto de WhatsApp.',
-  chat_commands_unavailable: 'La integración con WhatsApp no está disponible.',
-  command_in_progress: 'Se está enviando otro aviso para este contacto. Espera a que termine y vuelve a abrir el formulario.',
-};
-async function post(body: object, signal?: AbortSignal) {
-  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: JSON.stringify(body), signal });
-  const data = await response.json();
-  if (!response.ok) throw new Error(typeof data?.error === 'string' ? refusals[data.error] ?? 'No se pudo completar la acción.' : 'No se pudo completar la acción.');
-  return data;
-}
+const post = postContactOpportunity;
 
 export function LinkExistingOpportunityDialog({ contactId, episodeIds, onClose, onLinked }: {
   contactId: string; episodeIds: string[]; onClose: () => void; onLinked: (receipt: ExistingLinkReceipt) => void;
