@@ -43,7 +43,7 @@ export function CapturedDataPending() {
 
 /**
  * Key this component by opportunity ID: changing records resets tab and demo opt-in.
- * With `supabase` and `opportunityId`, a linked chat shows its ownership control; unlinked keeps the demo.
+ * With `supabase` and `opportunityId`, a linked chat shows its ownership control; a sale of a client with a WhatsApp contact shows that contact's chat; otherwise the demo.
  */
 export function OpportunityActivity({ children, onClose, onTabChange, sellerName, supabase, opportunityId, contactName, opportunityCode }: {
   children: ReactNode;
@@ -83,6 +83,7 @@ export function OpportunityActivity({ children, onClose, onTabChange, sellerName
   const linkedContact = contacts.find(contact => contact.linked);
   const unlinked = supabase && opportunityId && contacts.length > 0 && !demo
     ? <ClientChatHistory supabase={supabase} opportunityId={opportunityId} opportunityCode={opportunityCode} contacts={contacts}
+      clientName={contactName} sellerName={sellerName}
       action={contact => target?.contact_id === contact.contact_id && <>
         <Button size="sm" variant="primary" disabled={linking} onClick={() => void takeOver()}>{linking ? 'Vinculando…' : 'Este chat atiende esta venta'}</Button>
         {linkError && <p role="alert" className="w-full text-danger">{linkError}</p>}

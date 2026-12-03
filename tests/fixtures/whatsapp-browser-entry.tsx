@@ -20,3 +20,20 @@ export function RealOpportunityHarness() {
     </OpportunityActivity>
   </section>;
 }
+
+// A sale the client's chat does not serve: the contact-keyed chat (take/release + composer) with the client's name.
+const clientChat = { rpc: async (name: string) => ({ error: null, data: ({
+  whatsapp_chat_state: null,
+  whatsapp_opportunity_chat_target: null,
+  whatsapp_opportunity_client_contacts: { contacts: [{ contact_id: 'wa-client', name: null, phone: '+56900000001', linked: false, serving: { opportunity_id: 'served', codigo: 'OP-1001' } }] },
+  whatsapp_contact_inbox_chat_state: { owner: 'bot', can_take: true, can_release: false, last_command: null },
+  whatsapp_contact_history: [],
+} as Record<string, unknown>)[name] ?? null }) } as unknown as ReturnType<typeof createClient>;
+
+export function ClientChatHarness() {
+  return <section id="client-chat" style={{ width: 640, maxWidth: '100%', height: 480, display: 'flex', flexDirection: 'column' }}>
+    <OpportunityActivity opportunityId="unserved" contactName="Cliente de la Ficha" opportunityCode="OP-1002" supabase={clientChat} onClose={() => {}}>
+      <p>Actividad de otra venta</p>
+    </OpportunityActivity>
+  </section>;
+}

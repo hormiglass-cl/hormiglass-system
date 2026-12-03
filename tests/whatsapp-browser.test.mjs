@@ -74,7 +74,7 @@ import { DemoInbox as ConversacionesPage } from ${JSON.stringify(path.join(root,
 import { ChatWorkspace } from ${JSON.stringify(path.join(root, 'components/whatsapp/ChatWorkspace.tsx'))};
 import { OpportunityActivity } from ${JSON.stringify(path.join(root, 'components/whatsapp/OpportunityActivity.tsx'))};
 import { Navbar } from ${JSON.stringify(path.join(root, 'components/Navbar.tsx'))};
-import { RealOpportunityHarness } from ${JSON.stringify(path.join(root, 'tests/fixtures/whatsapp-browser-entry.tsx'))};
+import { ClientChatHarness, RealOpportunityHarness } from ${JSON.stringify(path.join(root, 'tests/fixtures/whatsapp-browser-entry.tsx'))};
 import NotificacionesPage from ${JSON.stringify(path.join(root, 'app/notificaciones/page.tsx'))};
 function Harness() {
   const [id, setId] = useState(1), [actions, setActions] = useState(0), [closed, setClosed] = useState(false), [reportedTab, setReportedTab] = useState('none');
@@ -89,7 +89,7 @@ function Harness() {
       <OpportunityActivity key={id} onTabChange={setReportedTab} onClose={() => setClosed(true)}>
         <button onClick={() => setActions(actions + 1)}>Existing activity action: {actions}</button>
       </OpportunityActivity>
-    </section><RealOpportunityHarness /><div id="narrow-workspace" style={{ display: 'flex', width: 320, height: 420 }}><ChatWorkspace conversationId="demo-2" /></div></ConversationProvider>;
+    </section><RealOpportunityHarness /><ClientChatHarness /><div id="narrow-workspace" style={{ display: 'flex', width: 320, height: 420 }}><ChatWorkspace conversationId="demo-2" /></div></ConversationProvider>;
 }
 createRoot(document.getElementById('root')!).render(<Harness />);`);
   let webpack;
@@ -434,6 +434,16 @@ createRoot(document.getElementById('root')!).render(<Harness />);`);
   await real.getByRole('button', { name: 'Unlink fixture' }).click();
   await expect(real.getByRole('button', { name: 'Ver conversación demo sin vincular' })).toBeVisible();
   await expect(real.locator('header')).toHaveCount(0);
+  // Another sale of the same client: the client's chat, writable and with take/release, under the record name.
+  const clientChat = page.locator('#client-chat');
+  await clientChat.getByRole('tab', { name: 'WhatsApp 0', exact: true }).click();
+  const clientPanel = clientChat.getByRole('region', { name: 'Chat de WhatsApp · Cliente de la Ficha', exact: true });
+  await expect(clientPanel.getByRole('heading', { name: 'Cliente de la Ficha' })).toBeVisible();
+  await expect(clientPanel.getByRole('status').filter({ hasText: 'Este chat atiende la venta OP-1001.' })).toBeVisible();
+  await expect(clientPanel.getByRole('button', { name: 'Tomar chat', exact: true })).toBeVisible();
+  await expect(clientPanel.getByRole('textbox', { name: 'Mensaje de WhatsApp' })).toBeVisible();
+  await expect(clientChat.getByText('+56900000001')).toHaveCount(0);
+  await expect(clientChat.getByRole('button', { name: 'Ver conversación demo sin vincular' })).toHaveCount(0);
   const sharedFailures = [];
   for (const width of [320, 400]) {
     const narrow = page.locator('#narrow-workspace');
