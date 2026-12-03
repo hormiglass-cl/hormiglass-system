@@ -24,7 +24,7 @@ test('service RPC: disposable database, no remote connections', async t => {
     started = true;
     const files = readdirSync(migrations);
     const base = dependencies.map(name => join(migrations, files.find(file => file.endsWith(`_whatsapp_${name}.sql`))));
-    const feature = files.filter(file => /_whatsapp_(?:open_quotes(?:_customer_v1|_lead_only|_open_sales)?|client_contact_association)\.sql$/.test(file)).sort().map(file => join(migrations, file));
+    const feature = files.filter(file => /_whatsapp_(?:open_quotes(?:_customer_v1|_lead_only|_open_sales|_sent_only)?|client_contact_association)\.sql$/.test(file)).sort().map(file => join(migrations, file));
     execFileSync('psql', [...args, '-f', 'tests/fixtures/whatsapp-events-schema.sql', '-c',
       'ALTER TABLE public.oportunidades ADD COLUMN perdida_at timestamptz;'], opts);
     // Base migrations reuse names in pg_temp; each runs in its own session.
@@ -52,7 +52,7 @@ test('service RPC: disposable database, no remote connections', async t => {
     }
     const quotes = [
       { quote_ref: '847bea8a-fad7-4e44-a19e-7007a106965f', label: 'Cotización COT-0042', status: 'enviada' },
-      { quote_ref: '30000000-0000-4000-8000-000000000001', label: 'Cotización COT-0043', status: 'borrador' },
+      { quote_ref: '30000000-0000-4000-8000-000000000001', label: 'Cotización COT-0043', status: 'enviada' },
     ];
     await t.test('S1/S2: exact projection includes manual Ventas and excludes closed and other-customer quotes', () => {
       for (const id of ['wa-prod-contact-30', 'episode-only']) expect(id, { quotes });
@@ -80,6 +80,15 @@ test('service RPC: disposable database, no remote connections', async t => {
     });
     await t.test('S3: conflicting registered links, including historical or reassigned sales, disclose nothing', () => {
       for (const id of ['conflict', 'conflict-episodes', 'conflict-opportunity']) expect(id, { error: 'ambiguous_customer' });
+    });
+    await t.test('a draft quote is never listed to the bot', () => {
+      const { status, stdout, stderr } = spawnSync('psql', [...args, '-c', 'BEGIN;', '-c',
+        `UPDATE cotizaciones SET estado='borrador' WHERE id='${quotes[1].quote_ref}';`,
+        '-c', 'SET LOCAL ROLE service_role;', '-c', "SELECT public.whatsapp_open_quotes('wa-prod-contact-30');", '-c', 'ROLLBACK;'], opts);
+      assert.equal(snapshot(), before);
+      assert.equal(stderr, '');
+      assert.equal(status, 0);
+      assert.deepEqual(JSON.parse(stdout), { quotes: [quotes[0]] });
     });
     await t.test('a quote of a lost sale or a sale past the commercial stages is no longer listed', () => {
       const sale = '20000000-0000-4000-8000-000000000001';
