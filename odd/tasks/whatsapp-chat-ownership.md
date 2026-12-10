@@ -123,3 +123,11 @@
   - "Dev" is the local `next dev` against `hormiglass-dev`, reached by the bot through Tailscale Serve → 127.0.0.1:3901 → `wa-gate-open-quotes.mjs` → 127.0.0.1:3000. Both were down.
   - Started `next dev` on 127.0.0.1:3000 from this worktree. Its git-ignored env files are symlinks to the main checkout's `.env.development.local` and `.env.local`, which were not read or copied. Also started the relay on 127.0.0.1:3901.
   - Probes: `/login` 200; relay unsigned POST 401; relay GET `/` 404. This matches the previous dev setup.
+- **L17. 2026-12-10, bot:** `docs/integrations/whatsapp-chat-ownership-bot-ready.md` says the change has been active in the bot since 09:51 Chile time.
+  - Chats taken from the CRM have no time limit and the bot stays silent.
+  - Neither `customer_new_quote`, `opportunity.closed` nor `handoff.resolved` releases a chat; only `chat.release` does.
+  - `reason` on `chat.release` is now accepted: `seller_released`, `admin_released`, `opportunity_lost` or `opportunity_finished`.
+  - The follow-up when a chat is released stays pending.
+  - The test plan is in `docs/integrations/whatsapp-chat-ownership-crm-test-cases.md` and uses contact `wa-prod-contact-30`.
+    - That contact's client has 5 open sales, so a live auto release cannot be shown. Case 4 tests the exception only.
+    - `reason` is not sent yet.
