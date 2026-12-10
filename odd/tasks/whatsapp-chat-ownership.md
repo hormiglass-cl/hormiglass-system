@@ -118,3 +118,8 @@
     - the pg_cron job `whatsapp_held_chat_reminders` is scheduled `*/10 * * * *` and active;
     - `whatsapp_business_time` returns `02:00:00` for Mon 12:00–15:00, so the lunch break is skipped.
   - Dev has 0 chats held from the CRM right now. Production is untouched.
+- **L16. 2026-12-10, user:** «sube la rama y despliégala en dev».
+  - Pushed `feat/whatsapp-chat-ownership` to origin (new branch; not main).
+  - "Dev" is the local `next dev` against `hormiglass-dev`, reached by the bot through Tailscale Serve → 127.0.0.1:3901 → `wa-gate-open-quotes.mjs` → 127.0.0.1:3000. Both were down.
+  - Started `next dev` on 127.0.0.1:3000 from this worktree. Its git-ignored env files are symlinks to the main checkout's `.env.development.local` and `.env.local`, which were not read or copied. Also started the relay on 127.0.0.1:3901.
+  - Probes: `/login` 200; relay unsigned POST 401; relay GET `/` 404. This matches the previous dev setup.
