@@ -111,3 +111,10 @@
   - Official hours: Monday and Tuesday 8:00–13:00 and 14:00–18:00; Wednesday to Friday 8:00–13:00 and 14:00–17:00; Saturday 8:00–14:00; Sunday closed.
   - Thursday was not in the screenshot. It was read from «Open now» shown on a Thursday.
   - These replace L13. The table now allows several shifts per day.
+- **L15. 2026-12-10: applied to hormiglass-dev** (`whbqrracrxmeuyerrbdg`) through the Supabase MCP, which connects again.
+  - Migrations, in order: `contact_unanswered`, `urgent_alerts`, `auto_release`, `resolve_release`, `held_chat_reminders`.
+  - Verified with read-only checks on dev:
+    - the 6 functions and the trigger exist, and the inbox returns `unanswered`;
+    - the pg_cron job `whatsapp_held_chat_reminders` is scheduled `*/10 * * * *` and active;
+    - `whatsapp_business_time` returns `02:00:00` for Mon 12:00–15:00, so the lunch break is skipped.
+  - Dev has 0 chats held from the CRM right now. Production is untouched.
