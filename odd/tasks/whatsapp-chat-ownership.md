@@ -131,3 +131,10 @@
   - The test plan is in `docs/integrations/whatsapp-chat-ownership-crm-test-cases.md` and uses contact `wa-prod-contact-30`.
     - That contact's client has 5 open sales, so a live auto release cannot be shown. Case 4 tests the exception only.
     - `reason` is not sent yet.
+- **L18. 2026-12-10, user:** «agrega el motivo de liberación ahora».
+  - Migration `20261210150000_whatsapp_release_reason`: `whatsapp_release_reason(seller,actor)` gives `seller_released` (holder) or `admin_released` (someone else), unless the transaction sets `whatsapp.release_reason` to `opportunity_lost` or `opportunity_finished`.
+  - The three prepare paths (contact, conversation, opportunity) append `data.reason` only to `chat.release`. The patch has a drift guard (exactly one outbox INSERT anchor).
+  - `whatsapp_opportunity_auto_release` sets the reason, then clears it.
+  - Tests: SQL 9/9, RED (missing migration) → GREEN; suite 461/461.
+  - Docs: `whatsapp-events.md` and the test cases were updated.
+  - Risk: item 3, a change to the outbound contract the bot consumes. It was requested, and the bot confirmed it accepts these 4 values.

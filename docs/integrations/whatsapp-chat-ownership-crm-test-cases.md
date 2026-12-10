@@ -23,13 +23,21 @@ Gracias. Del lado del CRM también está todo activo en dev desde el 2026-12-10:
 4. **Venta perdida, pero el cliente tiene otras ventas activas.** La vendedora marca como perdida una de las ventas abiertas del cliente que no está vinculada al lead.
    - Esperado: el CRM **no** envía `chat.release`, porque el cliente sigue con otras ventas en curso. El chat sigue tomado.
 5. **Liberar el chat.** La vendedora usa «Liberar chat».
-   - Esperado: `chat.release` → `200 applied`, con la versión siguiente. Después, un mensaje del cliente vuelve a recibir respuesta del bot.
+   - Esperado: `chat.release` con `reason: "seller_released"` → `200 applied`, con la versión siguiente. Después, un mensaje del cliente vuelve a recibir respuesta del bot.
+
+## Motivo de liberación
+
+Desde esta prueba, todo `chat.release` del CRM incluye `data.reason`:
+- `seller_released` si lo libera la vendedora;
+- `admin_released` si lo libera un administrador;
+- `opportunity_lost` u `opportunity_finished` si el CRM lo libera solo al cerrarse la venta.
+
+Un reintento reenvía los mismos bytes del comando original.
 
 ## Lo que no cubre esta prueba
 
 - **La liberación automática por venta perdida o finalizada.** El cliente de prueba tiene varias ventas abiertas, así que el caso 4 solo prueba la excepción. La liberación en sí está cubierta por pruebas automáticas del CRM. Si quieren probarla en vivo, necesitamos un contacto de prueba con una sola venta.
 - **La liberación al resolver un chat sin contacto 1.3.** No hay datos de prueba de ese tipo.
   - Una precisión: el CRM envía ese `chat.release` justo **antes** de `handoff.resolved`, no después del `200`. Una vez resuelto, el CRM ya no puede preparar la liberación de esa conversación. Para el bot es una liberación normal.
-- **`reason` en `chat.release`.** Todavía no lo enviamos. Les avisaremos cuando lo agreguemos.
 
 Avísennos cuando estén listos y empezamos por el caso 1.
