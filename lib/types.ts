@@ -842,7 +842,7 @@ export interface Notificacion {
   id: string;
   usuario_id?: string;
   mensaje: string;
-  tipo?: 'mencion' | 'asignacion' | 'general' | 'info' | 'recordatorio';
+  tipo?: 'mencion' | 'asignacion' | 'general' | 'info' | 'recordatorio' | 'whatsapp_urgente';
   link_url?: string;
   leido: boolean;
   entidad_relacionada?: string;

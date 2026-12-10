@@ -32,7 +32,7 @@
 | ID | Specs | Route | Status | Evidence |
 |---|---|---|---|---|
 | T1 | S1 | inline | done | SQL 7/7 RED (missing migration) → GREEN; browser test RED (no badge) → GREEN; suite 411/411; tsc clean |
-| T2 | S2 | inline | todo | |
+| T2 | S2 | inline | done | SQL 6/6 RED (missing migration) → GREEN; helper 2/2 RED → GREEN; suite 419/419; tsc + eslint clean |
 | T3 | S3 | inline | blocked: business hours | |
 | T4 | S4 | inline | todo | |
 | T5 | S5 | inline | todo | |
@@ -60,3 +60,13 @@
   - The list row shows a badge, plus «Urgente» and danger styling when a seller holds the chat.
   - The only eslint error (setState in an effect) is pre-existing on the base.
   - Risk: none. Additive read function and patched read RPC; no stored data changes.
+- **L6. T2 done.**
+  - The AFTER INSERT trigger `whatsapp_held_chat_alert` runs on `whatsapp_messages`. For an inbound, non-historical message in a contact held from the CRM, it notifies the holder:
+    - `tipo='whatsapp_urgente'`, `entidad_relacionada='whatsapp_contact:<id>'`;
+    - link `/conversaciones?conversacion=<episode>`;
+    - at most one unread alert per contact.
+  - Failures are swallowed with a warning. No lock is taken; a rare double alert is accepted.
+  - The notifications page puts the alert in «Principal» with danger styling. The sidebar badge on Notificaciones and Conversaciones turns red while any is unread.
+  - No browser harness exists for the notifications page, so its logic lives in `lib/notificaciones-urgentes.ts`, which is unit tested.
+  - Dev apply is pending: the dev DB rejected the MCP connection (`28P01` password authentication failed) on 2026-12-10.
+  - Risk: none. Additive trigger; message storage is unchanged, and that is tested.

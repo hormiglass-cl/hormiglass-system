@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '../../lib/supabase/client';
 import { Notificacion } from '../../lib/types';
 import { useAuth } from '../../lib/context/AuthContext';
+import { TIPO_WHATSAPP_URGENTE, esNotificacionUrgente } from '../../lib/notificaciones-urgentes';
 import {
   Inbox,
   Activity,
@@ -89,6 +90,7 @@ function lugarDeNotificacion(n: Notificacion): string {
 
 /** Identifica si un aviso pertenece a la bandeja "Principal" (alta prioridad) o a "Otras" */
 function isPrincipalNotification(n: Notificacion): boolean {
+  if (n.tipo === TIPO_WHATSAPP_URGENTE) return true;
   if (n.tipo === 'mencion' || n.mensaje.includes('@')) return true;
   if (n.tipo === 'recordatorio' || n.mensaje.startsWith('RECORDATORIO')) return true;
   if (n.tipo === 'asignacion') return true;
@@ -105,6 +107,7 @@ function parseNotificationContent(n: Notificacion) {
   let body = n.mensaje;
   let initials = 'HG';
   let category: 'mencion' | 'recordatorio' | 'cobro' | 'despacho' | 'sistema' = 'sistema';
+  if (n.tipo === TIPO_WHATSAPP_URGENTE) return { title: 'WhatsApp · Urgente', body, initials: '!', category };
 
   if (n.tipo === 'mencion' || n.mensaje.includes('@')) {
     category = 'mencion';
@@ -910,11 +913,13 @@ export default function NotificacionesPage() {
                       const parsed = parseNotificationContent(n);
                       const encargado = n.creado_por || 'Sistema';
                       const lugar = lugarDeNotificacion(n);
+                      const urgente = esNotificacionUrgente(n);
                       return (
                         <tr
                           key={n.id}
                           onClick={() => handleMarkAsReadAndNavigate(n)}
-                          className={clsx('cursor-pointer', !n.leido && 'bg-accent-soft/20')}
+                          data-urgent={urgente || undefined}
+                          className={clsx('cursor-pointer', urgente ? 'bg-danger-soft' : !n.leido && 'bg-accent-soft/20')}
                         >
                           <td onClick={(e) => e.stopPropagation()}>
                             <input
@@ -928,8 +933,8 @@ export default function NotificacionesPage() {
                           <td>
                             <span className="flex items-center gap-2">
                               <span
-                                className={clsx('h-2 w-2 shrink-0 rounded-full', n.leido ? 'bg-line-strong' : 'bg-accent')}
-                                title={n.leido ? 'Leído' : 'Sin leer'}
+                                className={clsx('h-2 w-2 shrink-0 rounded-full', n.leido ? 'bg-line-strong' : urgente ? 'bg-danger' : 'bg-accent')}
+                                title={n.leido ? 'Leído' : urgente ? 'Urgente sin leer' : 'Sin leer'}
                               />
                               {encargado !== 'Sistema' ? (
                                 <AvatarBadge name={encargado} size="xs" className="shrink-0" />
@@ -942,7 +947,7 @@ export default function NotificacionesPage() {
                           <td className="text-ink">{lugar}</td>
                           <td>
                             <span className="block max-w-[520px] truncate text-ink" title={parsed.body}>
-                              <span className={clsx('mr-2', !n.leido ? 'font-semibold' : 'font-medium')}>{parsed.title}</span>
+                              <span className={clsx('mr-2', !n.leido ? 'font-semibold' : 'font-medium', urgente && 'text-danger')}>{parsed.title}</span>
                               <span className="text-ink-muted">{parsed.body}</span>
                             </span>
                           </td>

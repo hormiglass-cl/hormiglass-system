@@ -12,6 +12,7 @@ import { syncSeguimientoNotificaciones } from '../lib/seguimiento-notificaciones
 import { useConversations } from '../lib/whatsapp/store';
 import { useAssignments } from './whatsapp/AssignmentNotifications';
 import { findActiveItem, navGroupsFor } from '../lib/navigation';
+import { TIPO_WHATSAPP_URGENTE } from '../lib/notificaciones-urgentes';
 import { useIsMac } from './CommandPalette';
 
 /* Navegación: un riel claro (logo, notificaciones, ajustes, salir) y, a su lado, un panel
@@ -62,6 +63,7 @@ export function Sidebar({
   // Por defecto, todos los grupos colapsables inician contraídos a menos que el usuario guarde preferencias
   const [closedGroups, setClosedGroups] = useState<string[]>(DEFAULT_CLOSED_GROUPS);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [urgentCount, setUrgentCount] = useState(0);
   const [pendingAbonosCount, setPendingAbonosCount] = useState(0);
   const supabase = useMemo(() => createClient(), []);
 
@@ -90,9 +92,12 @@ export function Sidebar({
 
     async function refreshCount() {
       try {
-        const { count } = await supabase.from('notificaciones').select('id', { count: 'exact', head: true })
-          .eq('usuario_id', userId).eq('leido', false);
-        if (alive) setUnreadCount(count || 0);
+        const [unread, urgent] = await Promise.all([
+          supabase.from('notificaciones').select('id', { count: 'exact', head: true }).eq('usuario_id', userId).eq('leido', false),
+          supabase.from('notificaciones').select('id', { count: 'exact', head: true }).eq('usuario_id', userId).eq('leido', false)
+            .eq('tipo', TIPO_WHATSAPP_URGENTE),
+        ]);
+        if (alive) { setUnreadCount(unread.count || 0); setUrgentCount(urgent.count || 0); }
       } catch {
         // Sin conexión o Supabase inalcanzable: se conserva el último conteo y se reintenta en el próximo ciclo.
       }
@@ -180,7 +185,7 @@ export function Sidebar({
   const systemItems = groups.find((g) => g.id === 'sistema')?.items ?? [];
 
   function itemBadge(href: string) {
-    if (href === '/conversaciones') return demoUnreadCount;
+    if (href === '/conversaciones') return urgentCount || demoUnreadCount;
     if (href === '/notificaciones') return unreadCount + assignmentCount;
     if (href === '/caja' && currentUser?.rol === 'admin') return pendingAbonosCount;
     return 0;
@@ -190,6 +195,7 @@ export function Sidebar({
     const Icon = item.icon;
     const isActive = item === active?.item;
     const badge = itemBadge(item.href);
+    const urgent = urgentCount > 0 && (item.href === '/conversaciones' || item.href === '/notificaciones');
     const isCaja = item.href === '/caja';
     return (
       <Link
@@ -213,10 +219,10 @@ export function Sidebar({
           <span className={clsx(
             't-micro t-num rounded-full px-1.5',
             compact ? 'absolute -right-0.5 -top-0.5 min-w-4 text-center' : 'ml-auto',
-            isActive ? 'bg-on-accent text-night-ink' : 'bg-accent text-on-accent',
+            urgent ? 'bg-danger text-white' : isActive ? 'bg-on-accent text-night-ink' : 'bg-accent text-on-accent',
           )}>
             {badge > 99 ? '99+' : badge}
-            <span className="sr-only">{isCaja ? ' abonos pendientes de validar' : ' sin leer'}</span>
+            <span className="sr-only">{isCaja ? ' abonos pendientes de validar' : urgent ? ' sin leer, con avisos urgentes' : ' sin leer'}</span>
           </span>
         )}
       </Link>
