@@ -89,3 +89,9 @@
   - The handoff route calls it **before** a conversation-keyed resolve and sends and records it; failures are ignored. Before, not after: once resolved, `whatsapp_conversation_handoff` no longer finds the case, so the command answers `chat_not_linked`. A resolve's `sending` row would also block the release.
   - Deviation from the confirmation doc, which said «después del 200»: the order is release, then resolve. The outcome for the bot is the same.
   - Risk: none. Additive RPC; the release reuses the existing holder/admin rule.
+- **L10. Native review of cb53f26..ff8d0a2 (T4 + T5), lenses risk + reliability.** Approved and acknowledged; authority burned (lineage review-7e5413f5c951f1cb). The 5 non-blocking findings are follow-ups:
+  - R1-001: the outbox records the holder as actor, never the user who triggered the auto release.
+  - R3-001: the legacy release is sent before the resolve. If the resolve is then refused, the chat is already back with the bot while the case stays open.
+  - R3-002: the Ventas wiring is untested.
+  - R3-003: the lead-link and multi-contact branches are untested.
+  - R3-004: an unset claim is restored as `''` instead of NULL.
