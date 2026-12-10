@@ -48,11 +48,16 @@ test('a seller-held chat still unanswered after 2 business hours gets a second u
       INSERT INTO whatsapp_contact_ownership (contact_id,version,owner,crm_seller_id,source) VALUES
         ('wa-held',1,'human','${seller}','crm'), ('wa-bot',1,'bot',NULL,NULL), ('wa-clickup',1,'human','${seller}','clickup');`);
 
-    await t.test('business time follows the published hours, Chile time', () => {
+    await t.test('business time follows the official hours, lunch break excluded, Chile time', () => {
       assert.equal(business('2026-12-10T20:00:00Z', '2026-12-11T13:00:00Z'), '02:00:00', 'Thu 17:00 (closed) to Fri 10:00');
-      assert.equal(business('2026-12-11T20:30:00Z', '2026-12-14T12:30:00Z'), '06:30:00', 'Fri 17:30 to Mon 09:30: Saturday 8-13 counts');
-      assert.equal(business('2026-12-12T12:00:00Z', '2026-12-13T21:00:00Z'), '04:00:00', 'Saturday 9:00 to Sunday: only Saturday until 13:00');
+      assert.equal(business('2026-12-11T20:30:00Z', '2026-12-14T12:30:00Z'), '07:30:00', 'Fri 17:30 to Mon 09:30: Saturday 8-14 counts');
+      assert.equal(business('2026-12-12T12:00:00Z', '2026-12-13T21:00:00Z'), '05:00:00', 'Saturday 9:00 to Sunday: only Saturday until 14:00');
+      assert.equal(business('2026-12-14T15:00:00Z', '2026-12-14T18:00:00Z'), '02:00:00', 'Mon 12:00 to 15:00 skips 13:00-14:00');
       assert.equal(business('2026-12-10T22:00:00Z', '2026-12-10T21:00:00Z'), '00:00:00', 'reversed range');
+    });
+    await t.test('overlapping shifts on the same day are refused, so no time counts twice', () => {
+      const { status, stderr } = spawnSync('psql', [...args, '-c', `INSERT INTO whatsapp_business_hours VALUES (1,'12:00','15:00')`], opts);
+      assert.notEqual(status, 0); assert.match(stderr, /conflicting key value violates exclusion constraint/);
     });
     await t.test('under 2 business hours there is no second alert', () => {
       message('c-held', 'inbound', '2026-12-10T19:30:00Z');

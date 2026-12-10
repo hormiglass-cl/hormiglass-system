@@ -6,18 +6,23 @@
 BEGIN;
 
 CREATE TABLE public.whatsapp_business_hours (
-  isodow smallint PRIMARY KEY CHECK (isodow BETWEEN 1 AND 7),
+  isodow smallint NOT NULL CHECK (isodow BETWEEN 1 AND 7),
   opens time NOT NULL,
   closes time NOT NULL,
-  CHECK (opens<closes)
+  CHECK (opens<closes),
+  PRIMARY KEY (isodow,opens),
+  -- A day may have several shifts (lunch break); they must not overlap.
+  EXCLUDE USING gist (int4range(isodow,isodow,'[]') WITH &&, tsrange('2000-01-01'::date+opens,'2000-01-01'::date+closes) WITH &&)
 );
 ALTER TABLE public.whatsapp_business_hours ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.whatsapp_business_hours FROM PUBLIC,anon,authenticated;
--- Published hours (hormiglass.cl/contacto, 2026-12-10): Monday to Wednesday 8:00-18:00,
--- Thursday and Friday 8:00-17:00, Saturday 8:00-13:00.
+-- Official hours given by the company (2026-12-10); the website lists outdated ones.
+-- Monday and Tuesday 8:00-13:00 and 14:00-18:00; Wednesday to Friday 8:00-13:00 and
+-- 14:00-17:00; Saturday 8:00-14:00; Sunday closed.
 INSERT INTO public.whatsapp_business_hours (isodow,opens,closes) VALUES
-  (1,'08:00','18:00'),(2,'08:00','18:00'),(3,'08:00','18:00'),
-  (4,'08:00','17:00'),(5,'08:00','17:00'),(6,'08:00','13:00');
+  (1,'08:00','13:00'),(1,'14:00','18:00'),(2,'08:00','13:00'),(2,'14:00','18:00'),
+  (3,'08:00','13:00'),(3,'14:00','17:00'),(4,'08:00','13:00'),(4,'14:00','17:00'),
+  (5,'08:00','13:00'),(5,'14:00','17:00'),(6,'08:00','14:00');
 
 -- Business time between two instants, counted in America/Santiago.
 CREATE FUNCTION public.whatsapp_business_time(p_from timestamptz, p_to timestamptz) RETURNS interval
