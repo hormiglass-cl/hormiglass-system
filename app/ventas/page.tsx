@@ -92,6 +92,7 @@ import { ComisionComercialSection, montoComision } from '../../components/ventas
 import { CapturedDataPending, OpportunityActivity } from '../../components/whatsapp/OpportunityActivity';
 import { linkToClientChat } from '../../lib/whatsapp/contact-opportunity-client';
 import { newSaleRow } from '../../lib/whatsapp/client-sales';
+import { requestChatAutoRelease, stageEndsClientChat } from '../../lib/whatsapp/auto-release';
 import { LeadRecordSection } from '../../components/whatsapp/LeadRecordPanel';
 import { useConfirm, useToast } from '../../components/ui/feedback';
 import { useBreadcrumb } from '../../lib/context/BreadcrumbContext';
@@ -1675,6 +1676,7 @@ export default function PipelineVentasPage() {
       }
     }
 
+    if (isUUID(opId) && stageEndsClientChat(targetState)) void requestChatAutoRelease(opId);
     await addOportunidadActividad(opId, `Etapa del pipeline actualizada a "${stateLabel}" (Rama: ${rama === 'produccion' ? 'Producción' : 'Reventa'})`);
     await logSistema({
       tipo_accion: 'estado_cambiado',
@@ -1727,6 +1729,7 @@ export default function PipelineVentasPage() {
       aplicarCamposPerdida(op.id, data as CamposPerdida);
       setOpToMarkLost(null);
       toast({ message: `Oportunidad ${op.codigo} marcada como perdida.`, tone: 'success' });
+      void requestChatAutoRelease(op.id);
       await addOportunidadActividad(op.id, `Marcada como perdida: ${motivoPerdidaLabel(perdidaMotivo)}${detalle ? ` — ${detalle}` : ''}`);
     } catch (err) {
       toast({ message: mensajeError(err, 'No se pudo marcar la oportunidad como perdida.'), tone: 'danger' });
@@ -1863,6 +1866,7 @@ export default function PipelineVentasPage() {
       }
     }
 
+    if (isUUID(opId) && stageEndsClientChat(targetState)) void requestChatAutoRelease(opId);
     await addOportunidadActividad(opId, `Etapa del pipeline actualizada a "${stateLabel}"`);
     await logSistema({
       tipo_accion: 'estado_cambiado',

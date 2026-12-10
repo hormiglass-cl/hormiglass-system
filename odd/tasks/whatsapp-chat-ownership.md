@@ -34,7 +34,7 @@
 | T1 | S1 | inline | done | SQL 7/7 RED (missing migration) → GREEN; browser test RED (no badge) → GREEN; suite 411/411; tsc clean |
 | T2 | S2 | inline | done | SQL 6/6 RED (missing migration) → GREEN; helper 2/2 RED → GREEN; suite 419/419; tsc + eslint clean |
 | T3 | S3 | inline | blocked: business hours | |
-| T4 | S4 | inline | todo | |
+| T4 | S4 | inline | done, verifier pending | SQL 8/8 RED (missing migration) → GREEN; route 5/5 RED (missing module) → GREEN; helper 2/2 (written before its test, RED not observed); suite 434/434; tsc + eslint clean |
 | T5 | S5 | inline | todo | |
 
 ## Log
@@ -70,3 +70,13 @@
   - No browser harness exists for the notifications page, so its logic lives in `lib/notificaciones-urgentes.ts`, which is unit tested.
   - Dev apply is pending: the dev DB rejected the MCP connection (`28P01` password authentication failed) on 2026-12-10.
   - Risk: none. Additive trigger; message storage is unchanged, and that is tested.
+- **L7. T4 implemented.**
+  - `whatsapp_opportunity_auto_release(opportunity)` is SECURITY DEFINER and callable by any active CRM user. It acts only when stored state proves the rule:
+    - the sale is lost, or at `prod_finalizado` / `rev_entregado`;
+    - the client's contact is held from the CRM;
+    - no other active sale exists (not lost and not `prod_finalizado` / `rev_entregado` / `rev_postventa`), by client or by lead link.
+  - It prepares each release as the holder by setting `request.jwt.claim.sub` to the holder's `auth_id` and calling the existing `whatsapp_contact_chat_prepare`, then restores the caller's claim.
+  - An inactive holder, or an error in prepare, skips that chat.
+  - Route `POST /api/integrations/whatsapp/chat/auto-release` sends each prepared body and records it with the service key. Ventas calls it fire-and-forget after «Marcar como perdida» and after a move to Finalizado/Entregado.
+  - Gap: stage changes made outside Ventas (DB or other pages) do not release; the chat stays with the seller, whose alerts still fire.
+  - Risk: item 2 (security). Holder impersonation inside a SECURITY DEFINER function, callable by any active user; an independent verifier is required.
