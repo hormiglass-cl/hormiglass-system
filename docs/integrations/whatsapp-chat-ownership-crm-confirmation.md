@@ -17,7 +17,7 @@ De acuerdo con los tres puntos:
 
 Del lado del CRM:
 - Después de resolver, la vendedora sigue viendo «Liberar chat» y lo usa cuando quiera devolver el chat al bot.
-- Un chat sin contacto 1.3 (anterior a 1.3) desaparece de nuestra bandeja al resolverse, así que la vendedora no podría liberarlo después. Para no dejarlo tomado sin que nadie lo vea, en ese caso el CRM enviará `chat.release` justo después del `200` de `handoff.resolved`. Los chats con contacto 1.3 no se liberan solos.
+- Un chat sin contacto 1.3 (anterior a 1.3) desaparece de nuestra bandeja al resolverse, así que la vendedora no podría liberarlo después. Para no dejarlo tomado sin que nadie lo vea, en ese caso el CRM enviará `chat.release` justo antes de `handoff.resolved`, mientras el caso sigue abierto (una vez resuelto, el CRM ya no puede preparar la liberación de esa conversación). Si la liberación falla, la resolución se envía igual. Los chats con contacto 1.3 no se liberan solos.
 
 ## 3. Confirmación de sus respuestas
 
