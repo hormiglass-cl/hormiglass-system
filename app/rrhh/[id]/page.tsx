@@ -294,17 +294,47 @@ export default function TrabajadorDetailPage() {
   // Formulario Nuevo Permiso
   const [newPermisoData, setNewPermisoData] = useState<{
     tipo: TipoPermisoAusencia;
+    fecha_solicitud: string;
     fecha_inicio: string;
     fecha_fin: string;
     motivo: string;
     bloquea_calendario: boolean;
   }>({
     tipo: 'permiso',
+    fecha_solicitud: new Date().toISOString().split('T')[0],
     fecha_inicio: new Date().toISOString().split('T')[0],
     fecha_fin: new Date().toISOString().split('T')[0],
     motivo: '',
     bloquea_calendario: true,
   });
+  const [otrosPermisosEquipo, setOtrosPermisosEquipo] = useState<
+    { id: string; trabajador_id: string; tipo: string; fecha_inicio: string; fecha_fin: string; trabajador?: { nombre?: string } | null }[]
+  >([]);
+
+  useEffect(() => {
+    if (!showNewPermisoModal || !trabajador?.id) return;
+    let active = true;
+    void supabase
+      .from('trabajador_permisos_ausencias')
+      .select('id, trabajador_id, tipo, fecha_inicio, fecha_fin, trabajador:trabajadores(nombre)')
+      .neq('trabajador_id', trabajador.id)
+      .neq('estado', 'rechazado')
+      .then(({ data }: { data: unknown }) => {
+        if (active && Array.isArray(data)) {
+          setOtrosPermisosEquipo(data as typeof otrosPermisosEquipo);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [showNewPermisoModal, trabajador?.id, supabase]);
+
+  const choquesPermisoEquipo = useMemo(() => {
+    if (!newPermisoData.fecha_inicio || !newPermisoData.fecha_fin) return [];
+    return otrosPermisosEquipo.filter(
+      (p) => p.fecha_inicio <= newPermisoData.fecha_fin && p.fecha_fin >= newPermisoData.fecha_inicio
+    );
+  }, [otrosPermisosEquipo, newPermisoData.fecha_inicio, newPermisoData.fecha_fin]);
 
   // Formulario Nueva Liquidación
   const [newLiquidacionData, setNewLiquidacionData] = useState({
@@ -987,6 +1017,7 @@ export default function TrabajadorDetailPage() {
         {
           trabajador_id: trabajador.id,
           tipo: newPermisoData.tipo,
+          fecha_solicitud: newPermisoData.fecha_solicitud || new Date().toISOString().split('T')[0],
           fecha_inicio: newPermisoData.fecha_inicio,
           fecha_fin: newPermisoData.fecha_fin,
           motivo: newPermisoData.motivo.trim() || null,
@@ -1767,9 +1798,14 @@ export default function TrabajadorDetailPage() {
                         />
                       </div>
 
-                      <div className="flex items-center gap-4 text-ink-muted font-mono tabular-nums text-xs">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-muted font-mono tabular-nums text-xs">
+                        {p.fecha_solicitud && (
+                          <span>
+                            Solicitado el: <strong className="text-ink">{p.fecha_solicitud}</strong>
+                          </span>
+                        )}
                         <span>
-                          Desde: <strong className="text-ink">{p.fecha_inicio}</strong>
+                          Permiso desde: <strong className="text-ink">{p.fecha_inicio}</strong>
                         </span>
                         <span>
                           Hasta: <strong className="text-ink">{p.fecha_fin}</strong>
@@ -2768,21 +2804,39 @@ export default function TrabajadorDetailPage() {
             )}
           </Field>
 
+          <Field label="Fecha de solicitud" required>
+            {({ id }) => (
+              <DateInput
+                id={id}
+                required
+                value={newPermisoData.fecha_solicitud}
+                onChange={(e) =>
+                  setNewPermisoData({ ...newPermisoData, fecha_solicitud: e.target.value })
+                }
+              />
+            )}
+          </Field>
+
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Fecha inicio" required>
+            <Field label="Fecha inicio del permiso" required>
               {({ id }) => (
                 <DateInput
                   id={id}
                   required
                   value={newPermisoData.fecha_inicio}
-                  onChange={(e) =>
-                    setNewPermisoData({ ...newPermisoData, fecha_inicio: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const nextInicio = e.target.value;
+                    setNewPermisoData({
+                      ...newPermisoData,
+                      fecha_inicio: nextInicio,
+                      fecha_fin: newPermisoData.fecha_fin < nextInicio ? nextInicio : newPermisoData.fecha_fin,
+                    });
+                  }}
                 />
               )}
             </Field>
 
-            <Field label="Fecha fin" required>
+            <Field label="Fecha fin del permiso" required>
               {({ id }) => (
                 <DateInput
                   id={id}
@@ -2795,6 +2849,21 @@ export default function TrabajadorDetailPage() {
               )}
             </Field>
           </div>
+
+          {choquesPermisoEquipo.length > 0 && (
+            <div className="rounded-control border border-warning-line bg-warning-soft px-3 py-2 text-xs text-warning-ink space-y-1">
+              <p className="font-semibold">
+                Atención: hay {choquesPermisoEquipo.length} {choquesPermisoEquipo.length === 1 ? 'otra ausencia' : 'otras ausencias'} en estas mismas fechas:
+              </p>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {choquesPermisoEquipo.map((c) => (
+                  <li key={c.id}>
+                    <strong>{c.trabajador?.nombre || 'Trabajador'}</strong> ({c.tipo.replace('_', ' ')} · {c.fecha_inicio} a {c.fecha_fin})
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           <Field label="Motivo / Detalle">
             {({ id }) => (

@@ -9,13 +9,14 @@ import {
   RotateCcw,
   ShoppingCart,
   Truck,
+  UserX,
   XCircle,
 } from 'lucide-react';
 import type { ElementType } from 'react';
 import type { Tone } from '../components/ui/crm';
 import type { TipoEventoProduccionLogistica } from './types';
 
-export type CalendarioKind = 'terreno' | 'produccion' | 'reventa' | 'orden';
+export type CalendarioKind = 'terreno' | 'produccion' | 'reventa' | 'orden' | 'ausencia';
 
 export interface CalendarioKindConfig {
   label: string;
@@ -64,9 +65,17 @@ export const CALENDARIO_KINDS: Record<CalendarioKind, CalendarioKindConfig> = {
     solid: 'bg-violet',
     active: 'border-violet-line bg-violet-soft text-violet',
   },
+  ausencia: {
+    label: 'Ausencias y permisos RRHH',
+    short: 'Ausencias RRHH',
+    icon: UserX,
+    chip: 'border-warning-line bg-warning-soft text-warning-ink hover:bg-warning-soft/70',
+    solid: 'bg-warning',
+    active: 'border-warning-line bg-warning-soft text-warning-ink',
+  },
 };
 
-export const KIND_ORDER: CalendarioKind[] = ['terreno', 'produccion', 'reventa', 'orden'];
+export const KIND_ORDER: CalendarioKind[] = ['terreno', 'produccion', 'reventa', 'orden', 'ausencia'];
 
 export const ESTADO_LABELS: Record<string, string> = {
   por_hacer: 'Por hacer',
@@ -79,6 +88,10 @@ export const ESTADO_LABELS: Record<string, string> = {
   cancelada: 'Cancelada',
   planificada: 'Planificada',
   completada: 'Completada',
+  aprobado: 'Aprobado',
+  pendiente: 'Pendiente',
+  rechazado: 'Rechazado',
+  ausente: 'Ausente',
 };
 
 export const ESTADOS_EVENTO_CONFIG: Record<string, { label: string; tone: Tone; icon: ElementType }> = {
@@ -109,7 +122,27 @@ export const TIPO_LABELS: Record<string, string> = {
   ...Object.fromEntries(Object.entries(TIPOS_EVENTO_CONFIG).map(([k, v]) => [k, v.label])),
   visita: 'Visita a terreno',
   orden: 'Orden de producción',
+  permiso: 'Permiso personal',
+  vacaciones: 'Vacaciones',
+  licencia_medica: 'Licencia médica',
+  falta_injustificada: 'Inasistencia',
+  ausencia_asistencia: 'Ausencia / Inasistencia',
 };
+
+export interface AusenciaCalendarioRow {
+  id: string;
+  origen: 'permiso' | 'asistencia';
+  trabajador_id: string;
+  trabajador_nombre: string;
+  trabajador_cargo: string | null;
+  tipo: string;
+  fecha_solicitud: string | null;
+  fecha_inicio: string;
+  fecha_fin: string;
+  motivo: string | null;
+  estado: string;
+  bloquea_calendario: boolean;
+}
 
 export interface VisitaRow {
   id: string;

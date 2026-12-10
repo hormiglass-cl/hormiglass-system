@@ -1120,6 +1120,7 @@ export interface TrabajadorPermisoAusencia {
   id: string;
   trabajador_id: string;
   tipo: TipoPermisoAusencia;
+  fecha_solicitud?: string;
   fecha_inicio: string;
   fecha_fin: string;
   hora_inicio?: string | null;

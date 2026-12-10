@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, Clock, Plus } from 'lucide-react';
 import { createClient } from '../../../lib/supabase/client';
 import { eventosEnConflicto, produccionesPendientesAntesDe } from '../../../lib/calendario-conflictos';
@@ -9,6 +10,7 @@ import {
   ESTADO_LABELS,
   KIND_ORDER,
   TIPO_LABELS,
+  type AusenciaCalendarioRow,
   type CalendarioKind,
   type OrdenRow,
   type VisitaRow,
@@ -38,6 +40,7 @@ const TAB_PARAM: Record<CalendarioKind, string> = {
   produccion: 'produccion_logistica',
   reventa: 'reventa_logistica',
   orden: 'ordenes',
+  ausencia: 'ausencias',
 };
 const PARAM_TAB = Object.fromEntries(Object.entries(TAB_PARAM).map(([k, v]) => [v, k])) as Record<string, CalendarioKind>;
 
@@ -72,7 +75,8 @@ interface ProduccionRow {
 type Raw =
   | { type: 'evento'; evento: EventoProduccionLogistica }
   | { type: 'visita'; visita: VisitaRow }
-  | { type: 'orden'; orden: OrdenRow };
+  | { type: 'orden'; orden: OrdenRow }
+  | { type: 'ausencia'; ausencia: AusenciaCalendarioRow };
 
 interface CalItem {
   key: string;
@@ -119,6 +123,7 @@ export default function CalendarioGeneralPage() {
   const [eventos, setEventos] = useState<EventoProduccionLogistica[]>([]);
   const [visitas, setVisitas] = useState<VisitaRow[]>([]);
   const [ordenes, setOrdenes] = useState<OrdenRow[]>([]);
+  const [ausencias, setAusencias] = useState<AusenciaCalendarioRow[]>([]);
   const [produccion, setProduccion] = useState<ProduccionRow[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -154,7 +159,7 @@ export default function CalendarioGeneralPage() {
   };
 
   const load = useCallback(async () => {
-    const [evRes, visRes, ordRes] = await Promise.all([
+    const [evRes, visRes, ordRes, permRes, asistRes] = await Promise.all([
       supabase
         .from('eventos_produccion_logistica')
         .select('*, oportunidad:oportunidades(id, codigo, titulo), responsable:usuarios!responsable_id(id, nombre)')
@@ -172,11 +177,87 @@ export default function CalendarioGeneralPage() {
         )
         .neq('estado', 'cancelada')
         .order('fecha_objetivo', { ascending: true, nullsFirst: false }),
+      supabase
+        .from('trabajador_permisos_ausencias')
+        .select('id, trabajador_id, tipo, fecha_solicitud, fecha_inicio, fecha_fin, motivo, estado, bloquea_calendario, trabajador:trabajadores(id, nombre, cargo)')
+        .neq('estado', 'rechazado')
+        .order('fecha_inicio', { ascending: true }),
+      supabase
+        .from('trabajador_asistencia')
+        .select('id, trabajador_id, fecha, estado, observaciones, trabajador:trabajadores(id, nombre, cargo)')
+        .in('estado', ['ausente', 'licencia', 'permiso', 'vacaciones', 'falta'])
+        .order('fecha', { ascending: true }),
     ]);
 
     setError(evRes.error || visRes.error || ordRes.error ? 'No se pudieron cargar todos los calendarios.' : '');
     if (evRes.data) setEventos(evRes.data as EventoProduccionLogistica[]);
     if (visRes.data) setVisitas(visRes.data as unknown as VisitaRow[]);
+
+    const ausenciasList: AusenciaCalendarioRow[] = [];
+    if (permRes.data) {
+      type PermRaw = {
+        id: string;
+        trabajador_id: string;
+        tipo: string;
+        fecha_solicitud?: string | null;
+        fecha_inicio: string;
+        fecha_fin: string;
+        motivo?: string | null;
+        estado: string;
+        bloquea_calendario: boolean;
+        trabajador?: { id: string; nombre: string; cargo?: string | null } | { id: string; nombre: string; cargo?: string | null }[] | null;
+      };
+      for (const p of permRes.data as unknown as PermRaw[]) {
+        const trab = Array.isArray(p.trabajador) ? p.trabajador[0] : p.trabajador;
+        ausenciasList.push({
+          id: p.id,
+          origen: 'permiso',
+          trabajador_id: p.trabajador_id,
+          trabajador_nombre: trab?.nombre || 'Trabajador',
+          trabajador_cargo: trab?.cargo || null,
+          tipo: p.tipo,
+          fecha_solicitud: p.fecha_solicitud || null,
+          fecha_inicio: p.fecha_inicio,
+          fecha_fin: p.fecha_fin || p.fecha_inicio,
+          motivo: p.motivo || null,
+          estado: p.estado || 'aprobado',
+          bloquea_calendario: Boolean(p.bloquea_calendario),
+        });
+      }
+    }
+    if (asistRes.data) {
+      type AsistRaw = {
+        id: string;
+        trabajador_id: string;
+        fecha: string;
+        estado: string;
+        observaciones?: string | null;
+        trabajador?: { id: string; nombre: string; cargo?: string | null } | { id: string; nombre: string; cargo?: string | null }[] | null;
+      };
+      for (const a of asistRes.data as unknown as AsistRaw[]) {
+        const cubierto = ausenciasList.some(
+          (p) => p.trabajador_id === a.trabajador_id && p.fecha_inicio <= a.fecha && p.fecha_fin >= a.fecha
+        );
+        if (cubierto) continue;
+        const trab = Array.isArray(a.trabajador) ? a.trabajador[0] : a.trabajador;
+        ausenciasList.push({
+          id: a.id,
+          origen: 'asistencia',
+          trabajador_id: a.trabajador_id,
+          trabajador_nombre: trab?.nombre || 'Trabajador',
+          trabajador_cargo: trab?.cargo || null,
+          tipo: 'ausencia_asistencia',
+          fecha_solicitud: null,
+          fecha_inicio: a.fecha,
+          fecha_fin: a.fecha,
+          motivo: a.observaciones || null,
+          estado: a.estado || 'ausente',
+          bloquea_calendario: true,
+        });
+      }
+    }
+    setAusencias(ausenciasList);
+
     if (ordRes.data) {
       const rows = ordRes.data as unknown as OrdenRow[];
       setOrdenes(rows);
@@ -203,6 +284,8 @@ export default function CalendarioGeneralPage() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'eventos_produccion_logistica' }, () => void load())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'visitas_terreno' }, () => void load())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'ordenes_produccion' }, () => void load())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'trabajador_permisos_ausencias' }, () => void load())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'trabajador_asistencia' }, () => void load())
       .subscribe();
     return () => {
       window.clearTimeout(timer);
@@ -281,7 +364,9 @@ export default function CalendarioGeneralPage() {
   const [diaSobre, setDiaSobre] = useState<string | null>(null);
 
   const movible = (item: CalItem) =>
-    !!item.start && !['completado', 'no_realizado', 'realizada', 'cancelada', 'completada'].includes(item.estado);
+    item.kind !== 'ausencia' &&
+    !!item.start &&
+    !['completado', 'no_realizado', 'realizada', 'cancelada', 'completada'].includes(item.estado);
 
   const moverItem = async (item: CalItem, destino: string) => {
     const delta = Math.round((Date.parse(`${destino}T12:00:00Z`) - Date.parse(`${item.start}T12:00:00Z`)) / 86400000);
@@ -335,7 +420,7 @@ export default function CalendarioGeneralPage() {
           .update({ fecha_visita_terreno: destino })
           .eq('id', item.raw.visita.id);
         if (err) throw err;
-      } else {
+      } else if (item.raw.type === 'orden') {
         const o = item.raw.orden;
         const ok = await confirm({
           title: 'Mover orden de producción',
@@ -436,8 +521,26 @@ export default function CalendarioGeneralPage() {
         raw: { type: 'orden', orden: o },
       });
     }
+    for (const a of ausencias) {
+      const tipoLabel = TIPO_LABELS[a.tipo] || a.tipo.replaceAll('_', ' ');
+      list.push({
+        key: `au-${a.origen}-${a.id}`,
+        kind: 'ausencia',
+        tipo: a.tipo,
+        title: `${a.trabajador_nombre} — ${tipoLabel}`,
+        sub: a.fecha_solicitud ? `Solicitado el ${a.fecha_solicitud}` : a.trabajador_cargo || 'Ausencia RRHH',
+        start: a.fecha_inicio.slice(0, 10),
+        end: (a.fecha_fin || a.fecha_inicio).slice(0, 10),
+        responsableId: a.trabajador_id,
+        responsable: a.trabajador_nombre,
+        estado: a.estado,
+        opId: null,
+        alerta: null,
+        raw: { type: 'ausencia', ausencia: a },
+      });
+    }
     return list;
-  }, [eventos, visitas, ordenes, alertas]);
+  }, [eventos, visitas, ordenes, ausencias, alertas]);
 
   const tabItems = useMemo(() => (tab === 'todos' ? items : items.filter((i) => i.kind === tab)), [items, tab]);
 
@@ -504,7 +607,7 @@ export default function CalendarioGeneralPage() {
   const alertItems = inRange.filter((i) => i.alerta).slice(0, 5);
 
   const counts = useMemo(() => {
-    const c: Record<CalendarioKind, number> = { terreno: 0, produccion: 0, reventa: 0, orden: 0 };
+    const c: Record<CalendarioKind, number> = { terreno: 0, produccion: 0, reventa: 0, orden: 0, ausencia: 0 };
     for (const i of items) c[i.kind] += 1;
     return c;
   }, [items]);
@@ -517,7 +620,7 @@ export default function CalendarioGeneralPage() {
         .reduce((sum, row) => sum + Number(row.cantidad_producida), 0),
     }));
 
-  const nuevoKind: CalendarioKind = tab === 'todos' ? 'produccion' : tab;
+  const nuevoKind: CalendarioKind = tab === 'todos' || tab === 'ausencia' ? 'produccion' : tab;
 
   /* ── Piezas de interfaz ── */
   const chip = (item: CalItem, modo: 'linea' | 'detalle') => {
@@ -894,6 +997,68 @@ export default function CalendarioGeneralPage() {
           onClose={() => setAbierto(null)}
           onChanged={() => void load()}
         />
+      )}
+      {abierto?.raw.type === 'ausencia' && (
+        <Dialog
+          open
+          onClose={() => setAbierto(null)}
+          title={abierto.raw.ausencia.trabajador_nombre}
+          description={TIPO_LABELS[abierto.raw.ausencia.tipo] || abierto.raw.ausencia.tipo.replaceAll('_', ' ')}
+          size="md"
+          footer={
+            <div className="flex w-full items-center justify-between gap-2">
+              <Link
+                href={`/rrhh/${abierto.raw.ausencia.trabajador_id}`}
+                className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent transition hover:bg-accent-hover"
+              >
+                Abrir ficha en RRHH
+              </Link>
+              <button
+                type="button"
+                onClick={() => setAbierto(null)}
+                className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge tone="warning">
+                {TIPO_LABELS[abierto.raw.ausencia.tipo] || abierto.raw.ausencia.tipo}
+              </StatusBadge>
+              <StatusBadge tone="neutral">
+                {ESTADO_LABELS[abierto.raw.ausencia.estado] || abierto.raw.ausencia.estado}
+              </StatusBadge>
+              {abierto.raw.ausencia.trabajador_cargo && (
+                <span className="text-ink-muted">{abierto.raw.ausencia.trabajador_cargo}</span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-2 rounded-lg border border-line bg-surface-muted/50 p-3 sm:grid-cols-2 t-num">
+              <div>
+                <span className="t-caption block">Período de ausencia</span>
+                <strong className="text-ink">
+                  {abierto.raw.ausencia.fecha_inicio === abierto.raw.ausencia.fecha_fin
+                    ? abierto.raw.ausencia.fecha_inicio
+                    : `${abierto.raw.ausencia.fecha_inicio} → ${abierto.raw.ausencia.fecha_fin}`}
+                </strong>
+              </div>
+              <div>
+                <span className="t-caption block">Fecha de solicitud</span>
+                <strong className="text-ink">
+                  {abierto.raw.ausencia.fecha_solicitud || 'Registrado desde asistencia'}
+                </strong>
+              </div>
+            </div>
+            {abierto.raw.ausencia.motivo && (
+              <div className="rounded-lg border border-line-subtle bg-surface p-3">
+                <span className="t-caption block mb-1">Motivo / observación</span>
+                <p className="text-ink italic">&quot;{abierto.raw.ausencia.motivo}&quot;</p>
+              </div>
+            )}
+          </div>
+        </Dialog>
       )}
 
       {diaAbierto && (

@@ -313,7 +313,7 @@ export function NuevoEventoDialog({
     >
       <form onSubmit={guardar} className="space-y-4 text-xs">
         <div role="radiogroup" aria-label="Qué programar" className="grid grid-cols-2 gap-2">
-          {KIND_ORDER.map((k) => {
+          {KIND_ORDER.filter((k) => k !== 'ausencia').map((k) => {
             const conf = CALENDARIO_KINDS[k];
             const Icon = conf.icon;
             const activo = k === kind;

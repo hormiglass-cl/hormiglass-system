@@ -18,6 +18,9 @@ import {
   EventoProduccionLogistica,
   OrdenCompra,
   OrdenCompraAsignacion,
+  EstadoOrdenCompra,
+  CuentaBancaria,
+  CajaSubcategoria,
   ProduccionDiaria,
   CotizacionItem,
   AntecedenteDocumento,
@@ -71,6 +74,8 @@ import {
   Compass,
   Disc,
   AlarmClock,
+  Wallet,
+  ExternalLink,
 } from 'lucide-react';
 
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -199,7 +204,17 @@ export default function PipelineVentasPage() {
   const [opOrdenesCompra, setOpOrdenesCompra] = useState<OrdenCompra[]>([]);
   const [loadingOpOrdenes, setLoadingOpOrdenes] = useState(false);
   const [showCreateOcModal, setShowCreateOcModal] = useState(false);
+  const [editingOc, setEditingOc] = useState<OrdenCompra | null>(null);
   const [pdfPreviewOc, setPdfPreviewOc] = useState<OrdenCompra | null>(null);
+  const [ocUpdatingId, setOcUpdatingId] = useState<string | null>(null);
+  const [payingOc, setPayingOc] = useState<OrdenCompra | null>(null);
+  const [payOcCuentas, setPayOcCuentas] = useState<CuentaBancaria[]>([]);
+  const [payOcSubcategorias, setPayOcSubcategorias] = useState<CajaSubcategoria[]>([]);
+  const [payOcCuentaId, setPayOcCuentaId] = useState('');
+  const [payOcSubcatId, setPayOcSubcatId] = useState('');
+  const [payOcDescripcion, setPayOcDescripcion] = useState('');
+  const [payOcLoading, setPayOcLoading] = useState(false);
+  const [payOcError, setPayOcError] = useState('');
 
   // Matriz de Costos y Margen por NV (Fase 3)
   const [margenOp, setMargenOp] = useState<MargenPorNV | null>(null);
@@ -1522,6 +1537,109 @@ export default function PipelineVentasPage() {
     else window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
   };
 
+  const handleOpenPayOcModal = async (oc: OrdenCompra) => {
+    setPayingOc(oc);
+    setPayOcError('');
+    setPayOcDescripcion(`Pago OC ${oc.numero_oc || oc.id.slice(0, 8)} - ${oc.proveedor?.nombre || 'Proveedor'}`);
+
+    if (payOcCuentas.length === 0) {
+      const { data: cbData } = await supabase
+        .from('cuentas_bancarias')
+        .select('*')
+        .eq('activo', true)
+        .order('alias');
+      if (cbData && cbData.length > 0) {
+        const list = cbData as CuentaBancaria[];
+        setPayOcCuentas(list);
+        setPayOcCuentaId(list[0].id);
+      }
+    } else if (!payOcCuentaId) {
+      setPayOcCuentaId(payOcCuentas[0]?.id || '');
+    }
+
+    if (payOcSubcategorias.length === 0) {
+      const { data: subData } = await supabase
+        .from('caja_subcategorias')
+        .select('*, categoria:caja_categorias(*)')
+        .eq('activo', true)
+        .order('orden');
+      if (subData && subData.length > 0) {
+        const list = subData as CajaSubcategoria[];
+        setPayOcSubcategorias(list);
+        const defaultSub = list.find((s) => s.nombre.toLowerCase().includes('materiales')) || list[0];
+        setPayOcSubcatId(defaultSub?.id || '');
+      }
+    } else if (!payOcSubcatId) {
+      const defaultSub = payOcSubcategorias.find((s) => s.nombre.toLowerCase().includes('materiales')) || payOcSubcategorias[0];
+      setPayOcSubcatId(defaultSub?.id || '');
+    }
+  };
+
+  const handleChangeOcStatus = async (oc: OrdenCompra, nuevoEstado: EstadoOrdenCompra) => {
+    if (nuevoEstado === oc.estado) return;
+    if (nuevoEstado === 'pagada') {
+      void handleOpenPayOcModal(oc);
+      return;
+    }
+    setOcUpdatingId(oc.id);
+    setOpOrdenesCompra((prev) => prev.map((item) => (item.id === oc.id ? { ...item, estado: nuevoEstado } : item)));
+    try {
+      const { error } = await supabase.from('ordenes_compra').update({ estado: nuevoEstado }).eq('id', oc.id);
+      if (error) throw error;
+      if (selectedOp) {
+        delete ordenesCompraCacheRef.current[selectedOp.id];
+        await loadOrdenesCompraOportunidad(selectedOp.id);
+        void loadMargenOportunidad(selectedOp.id);
+        void addOportunidadActividad(
+          selectedOp.id,
+          `OC ${oc.numero_oc || oc.id.slice(0, 8)} actualizada a estado "${nuevoEstado}".`,
+          'actualizacion'
+        );
+      }
+      toast({ message: `Estado de OC actualizado a ${nuevoEstado}.`, tone: 'success' });
+    } catch (err) {
+      setOpOrdenesCompra((prev) => prev.map((item) => (item.id === oc.id ? oc : item)));
+      toast({ message: mensajeError(err, 'No se pudo actualizar el estado de la OC.'), tone: 'danger' });
+    } finally {
+      setOcUpdatingId(null);
+    }
+  };
+
+  const handleConfirmPayOc = async () => {
+    if (!payingOc || !payOcCuentaId) return;
+    setPayOcLoading(true);
+    setPayOcError('');
+    try {
+      const { error } = await supabase.rpc('pagar_orden_compra_en_caja', {
+        p_orden_compra_id: payingOc.id,
+        p_cuenta_bancaria_id: payOcCuentaId,
+        p_subcategoria_id: payOcSubcatId || null,
+        p_descripcion: payOcDescripcion.trim() || null,
+      });
+      if (error) throw error;
+      const ocLabel = payingOc.numero_oc || payingOc.id.slice(0, 8);
+      setPayingOc(null);
+      if (selectedOp) {
+        delete ordenesCompraCacheRef.current[selectedOp.id];
+        await loadOrdenesCompraOportunidad(selectedOp.id);
+        await loadMargenOportunidad(selectedOp.id);
+        void addOportunidadActividad(
+          selectedOp.id,
+          `OC ${ocLabel} pagada en Caja por $${Number(payingOc.monto_total || 0).toLocaleString('es-CL')}.`,
+          'actualizacion'
+        );
+      }
+      toast({
+        message: `OC ${ocLabel} pagada exitosamente. Se generó el egreso en Caja.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      setPayOcError(mensajeError(err, 'No se pudo registrar el pago de la OC en Caja.'));
+    } finally {
+      setPayOcLoading(false);
+    }
+  };
+
   // Editing abono state
 
   // Helper para agregar actividades al historial de la oportunidad y persistir en actividades_op
@@ -1871,6 +1989,71 @@ export default function PipelineVentasPage() {
       toast({ message: mensajeError(err, 'No se pudo registrar la producción.'), tone: 'danger' });
     } finally {
       setProdSaving(false);
+    }
+  };
+
+  // Avance consolidado de fabricación: descuenta producción diaria del total pedido en la cotización vigente
+  const avanceProduccionOp = useMemo(() => {
+    const items = cotizacionItemsOp.map((item, idx) => {
+      const pedido = Number(item.cantidad || 0);
+      const producido = opProduccionDiaria.reduce((acc, p) => {
+        const matchById = item.id && p.cotizacion_item_id && p.cotizacion_item_id === item.id;
+        const matchByName =
+          !p.cotizacion_item_id &&
+          item.producto &&
+          p.producto &&
+          p.producto.trim().toLowerCase() === item.producto.trim().toLowerCase();
+        return matchById || matchByName ? acc + Number(p.cantidad_producida || 0) : acc;
+      }, 0);
+      const pendiente = Math.max(0, pedido - producido);
+      const excedente = Math.max(0, producido - pedido);
+      const porcentaje = pedido > 0 ? Math.min(100, Math.round((producido / pedido) * 100)) : 0;
+      return {
+        key: item.id || `item-${idx}`,
+        item,
+        pedido,
+        producido,
+        pendiente,
+        excedente,
+        porcentaje,
+      };
+    });
+
+    const totalPedido = items.reduce((sum, r) => sum + r.pedido, 0);
+    const totalProducido = items.reduce((sum, r) => sum + r.producido, 0);
+    const totalPendiente = items.reduce((sum, r) => sum + r.pendiente, 0);
+    const porcentajeGlobal = totalPedido > 0 ? Math.min(100, Math.round((totalProducido / totalPedido) * 100)) : 0;
+
+    return { items, totalPedido, totalProducido, totalPendiente, porcentajeGlobal };
+  }, [cotizacionItemsOp, opProduccionDiaria]);
+
+  const handleDeleteProduccionDiaria = async (prod: ProduccionDiaria) => {
+    if (!selectedOp) return;
+    const ok = await confirmDialog({
+      title: 'Eliminar registro de producción',
+      message: `¿Deseas eliminar la tanda de ${prod.cantidad_producida} un. de "${prod.producto}" (${prod.fecha_produccion})? El saldo pendiente se recalculará automáticamente.`,
+      confirmLabel: 'Eliminar registro',
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      const { error } = await supabase.from('produccion_diaria').delete().eq('id', prod.id);
+      if (error) throw error;
+      setOpProduccionDiaria((prev) => {
+        const next = prev.filter((p) => p.id !== prod.id);
+        produccionDiariaCacheRef.current[selectedOp.id] = next;
+        return next;
+      });
+      if (cotizacionItemsOp.length > 0) {
+        void cargarStockCatalogo(cotizacionItemsOp);
+      }
+      await addOportunidadActividad(
+        selectedOp.id,
+        `Registro de producción eliminado: ${prod.cantidad_producida} un. de "${prod.producto}" (${prod.fecha_produccion}).`
+      );
+      toast({ message: 'Registro de producción eliminado y saldo actualizado.', tone: 'success' });
+    } catch (err) {
+      toast({ message: mensajeError(err, 'No se pudo eliminar el registro de producción.'), tone: 'danger' });
     }
   };
 
@@ -2946,6 +3129,76 @@ export default function PipelineVentasPage() {
                     </div>
                   </section>
 
+                  {/* Avance de fabricación / entrega consolidado en Resumen */}
+                  {avanceProduccionOp.items.length > 0 && (
+                    <section aria-label="Avance de fabricación" className="border-t border-line pt-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="t-section text-ink flex items-center gap-1.5">
+                          <Factory className="w-4 h-4 text-accent-ink" />
+                          <span>Avance de fabricación</span>
+                          <span className="t-num rounded-full bg-surface-muted px-2 text-[11px] font-semibold text-ink-muted">
+                            {avanceProduccionOp.porcentajeGlobal}%
+                          </span>
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setOpDetailTab('operacion')}
+                          className="text-xs font-semibold text-accent-ink hover:underline cursor-pointer"
+                        >
+                          Ir a Producción y logística
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <div className="rounded-lg border border-line bg-surface-muted/50 p-2.5">
+                          <span className="t-caption block">Pedido total</span>
+                          <strong className="text-sm font-semibold text-ink t-num block mt-0.5">
+                            {avanceProduccionOp.totalPedido.toLocaleString('es-CL')} un.
+                          </strong>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-muted/50 p-2.5">
+                          <span className="t-caption block">Fabricado</span>
+                          <strong className="text-sm font-semibold text-success t-num block mt-0.5">
+                            {avanceProduccionOp.totalProducido.toLocaleString('es-CL')} un.
+                          </strong>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-muted/50 p-2.5">
+                          <span className="t-caption block">Pendiente</span>
+                          <strong className={`text-sm font-semibold t-num block mt-0.5 ${avanceProduccionOp.totalPendiente > 0 ? 'text-warning-ink' : 'text-success'}`}>
+                            {avanceProduccionOp.totalPendiente.toLocaleString('es-CL')} un.
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+                        <div
+                          className="h-full rounded-full bg-accent transition-all"
+                          style={{ width: `${avanceProduccionOp.porcentajeGlobal}%` }}
+                        />
+                      </div>
+
+                      <div className="divide-y divide-line-subtle">
+                        {avanceProduccionOp.items.map((row) => (
+                          <div key={row.key} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-medium text-ink truncate max-w-[320px]">{row.item.producto || row.item.descripcion}</span>
+                            <div className="flex items-center gap-2 t-num shrink-0">
+                              <span className="text-ink-muted">
+                                <strong className="text-ink">{row.producido.toLocaleString('es-CL')}</strong> / {row.pedido.toLocaleString('es-CL')} un.
+                              </span>
+                              <StatusBadge tone={row.pendiente === 0 ? 'success' : row.producido > 0 ? 'warning' : 'neutral'}>
+                                {row.pendiente === 0
+                                  ? row.excedente > 0
+                                    ? `Completo (+${row.excedente.toLocaleString('es-CL')})`
+                                    : 'Completado'
+                                  : `Faltan ${row.pendiente.toLocaleString('es-CL')} un.`}
+                              </StatusBadge>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
                   {/* Visitas a terreno */}
                   <section aria-label="Visitas a terreno" className="border-t border-line pt-5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3149,6 +3402,7 @@ export default function PipelineVentasPage() {
                               if (!montoNum || montoNum <= 0 || !nuevoAbonoFile) return;
                               setAbonoSaving(true);
                               setAbonoErrorMsg('');
+                              let uploadedPath: string | null = null;
                               try {
                                 const cleanName = nuevoAbonoFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
                                 const storagePath = `comprobantes/${selectedOp.id}/${Date.now()}_${cleanName}`;
@@ -3156,8 +3410,15 @@ export default function PipelineVentasPage() {
                                   .from('documentos')
                                   .upload(storagePath, nuevoAbonoFile, { upsert: false });
                                 if (upErr) throw upErr;
+                                uploadedPath = storagePath;
+
+                                const nuevoAbonoId =
+                                  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                                    ? crypto.randomUUID()
+                                    : undefined;
+
                                 await guardarAbono('crear', {
-                                  id: `pago-${Date.now()}`,
+                                  ...(nuevoAbonoId ? { id: nuevoAbonoId } : {}),
                                   monto: montoNum,
                                   fecha: new Date().toLocaleDateString('es-CL'),
                                   fecha_iso: new Date().toISOString(),
@@ -3167,18 +3428,32 @@ export default function PipelineVentasPage() {
                                   creado_por: currentUser?.nombre || 'Comercial',
                                   estado: 'pendiente',
                                 });
-                                // eslint-disable-next-line react-hooks/refs -- falso positivo: el ref solo se lee al ejecutar el manejador, no al renderizar
-                                await addOportunidadActividad(
-                                  selectedOp.id,
-                                  `Abono registrado por $${montoNum.toLocaleString('es-CL')} (pendiente de validación en Caja).`,
-                                  'abono'
+
+                                // registrar_abono_atomico ya persiste la actividad en actividades_op;
+                                // refrescamos el feed local para reflejarla al instante sin duplicar filas.
+                                const localMsg: ChatMensaje = {
+                                  id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                  usuario_id: currentUser?.id || 'sistema',
+                                  usuario_nombre: currentUser?.nombre || 'Comercial',
+                                  contenido: `Nuevo abono registrado por $${montoNum.toLocaleString('es-CL')} (pendiente de validación en Caja)`,
+                                  created_at: new Date().toISOString(),
+                                  tipo: 'abono',
+                                };
+                                setSelectedOp((prev) =>
+                                  prev
+                                    ? { ...prev, chat_interno: mergeAndDeduplicateMessages([...(prev.chat_interno || []), localMsg]) }
+                                    : prev
                                 );
+
                                 setNuevoAbonoMonto('');
                                 setNuevoAbonoNota('');
                                 setNuevoAbonoFile(null);
                                 setNuevoAbonoFileName('');
                                 setShowAbonoModal(false);
                               } catch (err) {
+                                if (uploadedPath) {
+                                  void supabase.storage.from('documentos').remove([uploadedPath]);
+                                }
                                 setAbonoErrorMsg(mensajeError(err, 'No se pudo registrar el abono.'));
                               } finally {
                                 setAbonoSaving(false);
@@ -3441,15 +3716,25 @@ export default function PipelineVentasPage() {
                                   {pago.fecha} · {pago.nota || 'Sin nota'}
                                 </span>
                               </div>
-                              {(pago.comprobante_url || (pago as Record<string, unknown>).url) ? (
-                                <button
-                                  type="button"
-                                  onClick={() => abrirComprobante(String(pago.comprobante_url || (pago as Record<string, unknown>).url))}
-                                  className="px-2.5 py-1 rounded-md border border-line bg-surface-muted hover:bg-accent-soft text-ink hover:text-accent-ink font-semibold text-xs cursor-pointer"
-                                >
-                                  Ver comprobante
-                                </button>
-                              ) : null}
+                              <div className="flex flex-wrap items-center gap-2">
+                                {pago.estado === 'pendiente' && (
+                                  <Link
+                                    href={`/caja?tab=validacion&abono=${pago.id}`}
+                                    className="px-2.5 py-1 rounded-md border border-accent/30 bg-accent-soft hover:bg-accent hover:text-on-accent text-accent-ink font-semibold text-xs transition"
+                                  >
+                                    Validar en Caja
+                                  </Link>
+                                )}
+                                {(pago.comprobante_url || (pago as Record<string, unknown>).url) ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => abrirComprobante(String(pago.comprobante_url || (pago as Record<string, unknown>).url))}
+                                    className="px-2.5 py-1 rounded-md border border-line bg-surface-muted hover:bg-accent-soft text-ink hover:text-accent-ink font-semibold text-xs cursor-pointer"
+                                  >
+                                    Ver comprobante
+                                  </button>
+                                ) : null}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -3470,14 +3755,23 @@ export default function PipelineVentasPage() {
                         <ShoppingCart className="w-4 h-4 text-accent-ink" />
                         <span>Órdenes de Compra asignadas ({opOrdenesCompra.length})</span>
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setShowCreateOcModal(true)}
-                        className="px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-on-accent font-semibold text-xs inline-flex items-center gap-1.5 transition shadow-xs cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Nueva orden de compra</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href="/ordenes-compra"
+                          className="px-2.5 py-1.5 rounded-md border border-line bg-surface-muted hover:bg-accent-soft text-ink hover:text-accent-ink font-semibold text-xs inline-flex items-center gap-1 transition"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Ir a Órdenes de Compra</span>
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => { setEditingOc(null); setShowCreateOcModal(true); }}
+                          className="px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-on-accent font-semibold text-xs inline-flex items-center gap-1.5 transition shadow-xs cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Nueva orden de compra</span>
+                        </button>
+                      </div>
                     </div>
 
                     {loadingOpOrdenes ? (
@@ -3489,28 +3783,93 @@ export default function PipelineVentasPage() {
                             (a) => a.oportunidad_id === selectedOp.id
                           );
                           const montoAsig = asig ? Number(asig.costo_asignado || 0) : Number(oc.monto_total || 0);
+                          const canPayOc = oc.estado !== 'pagada' && oc.estado !== 'cancelada';
+                          const canEditOc = oc.estado !== 'pagada' && oc.estado !== 'cancelada';
                           return (
-                            <div key={oc.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <CodeStamp>{oc.numero_oc || oc.id.slice(0, 8)}</CodeStamp>
-                                  <span className="font-semibold text-ink">{oc.proveedor?.nombre || 'Proveedor'}</span>
+                            <div key={oc.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (canEditOc) {
+                                        setEditingOc(oc);
+                                        setShowCreateOcModal(true);
+                                      } else {
+                                        setPdfPreviewOc(oc);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-2 text-left hover:text-accent-ink transition cursor-pointer"
+                                    title={canEditOc ? 'Abrir y editar orden de compra' : 'Ver PDF de la orden de compra'}
+                                  >
+                                    <CodeStamp>{oc.numero_oc || oc.id.slice(0, 8)}</CodeStamp>
+                                    <span className="font-semibold text-ink underline-offset-2 hover:underline">
+                                      {oc.proveedor?.nombre || 'Proveedor'}
+                                    </span>
+                                  </button>
                                   <StatusBadge tone={oc.estado === 'pagada' || oc.estado === 'aprobada' ? 'success' : oc.estado === 'cancelada' ? 'danger' : 'accent'}>
                                     {oc.estado}
                                   </StatusBadge>
                                 </div>
-                                <span className="t-caption t-num block">
-                                  Emisión: {oc.fecha_emision} · Asignado a esta NV: <strong className="text-ink">${montoAsig.toLocaleString('es-CL')}</strong>
+                                <span className="t-caption t-num block mt-0.5">
+                                  Emisión: {oc.fecha_emision} · Total OC: <strong className="text-ink">${Number(oc.monto_total || 0).toLocaleString('es-CL')}</strong> · Asignado a esta NV: <strong className="text-ink">${montoAsig.toLocaleString('es-CL')}</strong>
                                 </span>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => setPdfPreviewOc(oc)}
-                                className="px-2.5 py-1 rounded-md border border-line bg-surface-muted hover:bg-accent-soft text-ink hover:text-accent-ink font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>Ver PDF</span>
-                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {oc.estado !== 'pagada' && (
+                                  <select
+                                    aria-label={`Estado OC ${oc.numero_oc || oc.id.slice(0, 8)}`}
+                                    value={oc.estado}
+                                    disabled={ocUpdatingId === oc.id}
+                                    onChange={(e) => void handleChangeOcStatus(oc, e.target.value as EstadoOrdenCompra)}
+                                    className="h-7 rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink focus:border-accent focus:outline-none cursor-pointer"
+                                  >
+                                    <option value="borrador">Borrador</option>
+                                    <option value="emitida">Emitida</option>
+                                    <option value="aprobada">Aprobada</option>
+                                    <option value="recibida">Recibida</option>
+                                    <option value="pagada">Pagar en Caja...</option>
+                                    <option value="cancelada">Cancelada</option>
+                                  </select>
+                                )}
+                                {canPayOc && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleOpenPayOcModal(oc)}
+                                    className="px-2.5 py-1 rounded-md bg-accent hover:bg-accent-hover text-on-accent font-semibold text-xs inline-flex items-center gap-1 cursor-pointer transition"
+                                  >
+                                    <Wallet className="w-3.5 h-3.5" />
+                                    <span>Pagar en Caja</span>
+                                  </button>
+                                )}
+                                {oc.estado === 'pagada' && (
+                                  <Link
+                                    href="/caja?tab=movimientos"
+                                    className="px-2.5 py-1 rounded-md border border-success/30 bg-success-soft text-success font-semibold text-xs inline-flex items-center gap-1 transition hover:opacity-90"
+                                  >
+                                    <Wallet className="w-3.5 h-3.5" />
+                                    <span>Ver en Caja</span>
+                                  </Link>
+                                )}
+                                {canEditOc && (
+                                  <button
+                                    type="button"
+                                    onClick={() => { setEditingOc(oc); setShowCreateOcModal(true); }}
+                                    className="px-2.5 py-1 rounded-md border border-line bg-surface-muted hover:bg-accent-soft text-ink hover:text-accent-ink font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Edit className="w-3.5 h-3.5" />
+                                    <span>Editar</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setPdfPreviewOc(oc)}
+                                  className="px-2.5 py-1 rounded-md border border-line bg-surface-muted hover:bg-accent-soft text-ink hover:text-accent-ink font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Ver PDF</span>
+                                </button>
+                              </div>
                             </div>
                           );
                         })}
@@ -3520,14 +3879,21 @@ export default function PipelineVentasPage() {
 
                   {/* Partidas de la Cotización Vigente */}
                   <section className="border-t border-line pt-5 space-y-3 first:border-t-0 first:pt-0">
-                    <h3 className="t-section text-ink">Partidas de la Cotización Vigente ({cotizacionItemsOp.length})</h3>
-                    {cotizacionItemsOp.length === 0 ? null : (
+                    <h3 className="t-section text-ink">Partidas de la Cotización Vigente ({avanceProduccionOp.items.length})</h3>
+                    {avanceProduccionOp.items.length === 0 ? null : (
                       <div className="divide-y divide-line-subtle">
-                        {cotizacionItemsOp.map((item, idx) => (
-                          <div key={item.id || idx} className="py-2 flex items-center justify-between gap-2">
-                            <span className="font-medium text-ink truncate">{item.producto || item.descripcion}</span>
+                        {avanceProduccionOp.items.map((row) => (
+                          <div key={row.key} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-medium text-ink block truncate">{row.item.producto || row.item.descripcion}</span>
+                              <span className="t-caption t-num block">
+                                Pedido: <strong className="text-ink">{row.pedido.toLocaleString('es-CL')} un.</strong> · Fabricado:{' '}
+                                <strong className="text-success">{row.producido.toLocaleString('es-CL')} un.</strong> · Pendiente:{' '}
+                                <strong className={row.pendiente > 0 ? 'text-warning-ink' : 'text-success'}>{row.pendiente.toLocaleString('es-CL')} un.</strong>
+                              </span>
+                            </div>
                             <span className="t-caption t-num shrink-0">
-                              Cant: <strong className="text-ink">{item.cantidad}</strong> · Subtotal: <strong className="text-ink">${Number(item.total_item || 0).toLocaleString('es-CL')}</strong>
+                              Subtotal: <strong className="text-ink">${Number(row.item.total_item || 0).toLocaleString('es-CL')}</strong>
                             </span>
                           </div>
                         ))}
@@ -3542,6 +3908,73 @@ export default function PipelineVentasPage() {
                  ========================================================= */}
               {opDetailTab === 'operacion' && (
                 <div className="space-y-6">
+                  {/* Resumen de Avance de Producción por Partida */}
+                  {avanceProduccionOp.items.length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="t-section text-ink flex items-center gap-1.5">
+                          <Layers className="w-4 h-4 text-accent-ink" />
+                          <span>Avance vs. Venta Cotizada</span>
+                        </h3>
+                        <StatusBadge tone={avanceProduccionOp.totalPendiente === 0 ? 'success' : 'accent'}>
+                          {avanceProduccionOp.porcentajeGlobal}% completado
+                        </StatusBadge>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <div className="rounded-lg border border-line bg-surface-muted/50 p-2.5">
+                          <span className="t-caption block">Total pedido</span>
+                          <strong className="text-sm font-semibold text-ink t-num block mt-0.5">
+                            {avanceProduccionOp.totalPedido.toLocaleString('es-CL')} un.
+                          </strong>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-muted/50 p-2.5">
+                          <span className="t-caption block">Total fabricado</span>
+                          <strong className="text-sm font-semibold text-success t-num block mt-0.5">
+                            {avanceProduccionOp.totalProducido.toLocaleString('es-CL')} un.
+                          </strong>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-muted/50 p-2.5">
+                          <span className="t-caption block">Saldo pendiente</span>
+                          <strong className={`text-sm font-semibold t-num block mt-0.5 ${avanceProduccionOp.totalPendiente > 0 ? 'text-warning-ink' : 'text-success'}`}>
+                            {avanceProduccionOp.totalPendiente.toLocaleString('es-CL')} un.
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {avanceProduccionOp.items.map((row) => (
+                          <div key={row.key} className="rounded-lg border border-line bg-surface p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-xs text-ink">{row.item.producto || row.item.descripcion}</span>
+                              <StatusBadge tone={row.pendiente === 0 ? 'success' : row.producido > 0 ? 'warning' : 'neutral'}>
+                                {row.pendiente === 0
+                                  ? row.excedente > 0
+                                    ? `Completado (+${row.excedente.toLocaleString('es-CL')} extra)`
+                                    : 'Completado'
+                                  : `Pendiente: ${row.pendiente.toLocaleString('es-CL')} un.`}
+                              </StatusBadge>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+                              <div
+                                className={`h-full rounded-full transition-all ${row.pendiente === 0 ? 'bg-success' : 'bg-accent'}`}
+                                style={{ width: `${row.porcentaje}%` }}
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 t-caption t-num">
+                              <span>
+                                Pedido: <strong className="text-ink">{row.pedido.toLocaleString('es-CL')} un.</strong> · Fabricado:{' '}
+                                <strong className="text-success">{row.producido.toLocaleString('es-CL')} un.</strong> · Pendiente:{' '}
+                                <strong className={row.pendiente > 0 ? 'text-warning-ink' : 'text-success'}>{row.pendiente.toLocaleString('es-CL')} un.</strong>
+                              </span>
+                              <span className="font-semibold text-ink">{row.porcentaje}%</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
                   {/* Bitácora de Producción Diaria */}
                   <section className="border-t border-line pt-5 space-y-3 first:border-t-0 first:pt-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3578,6 +4011,7 @@ export default function PipelineVentasPage() {
                     >
                       {(() => {
                         const itemSel = cotizacionItemsOp.find((i) => i.id === newProdItemId);
+                        const avanceSel = avanceProduccionOp.items.find((r) => r.item.id === newProdItemId);
                         const catId = itemSel?.producto_catalogo_id || null;
                         const stockActual = catId ? stockCatalogo[catId] : undefined;
                         return (
@@ -3585,12 +4019,37 @@ export default function PipelineVentasPage() {
                             <Field label="Producto fabricado" required>
                               {(f) => (
                                 <Select {...f} value={newProdItemId} onChange={(e) => setNewProdItemId(e.target.value)}>
-                                  {cotizacionItemsOp.filter((i) => i.id).map((i) => (
-                                    <option key={i.id} value={i.id}>{i.producto} (pedido: {i.cantidad})</option>
-                                  ))}
+                                  {cotizacionItemsOp.filter((i) => i.id).map((i) => {
+                                    const av = avanceProduccionOp.items.find((r) => r.item.id === i.id);
+                                    return (
+                                      <option key={i.id} value={i.id}>
+                                        {i.producto} (pedido: {i.cantidad} · pendiente: {av ? av.pendiente : i.cantidad})
+                                      </option>
+                                    );
+                                  })}
                                 </Select>
                               )}
                             </Field>
+                            {avanceSel && (
+                              <div className="rounded-control border border-line bg-surface-muted/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs t-num">
+                                <span>
+                                  Pedido: <strong className="text-ink">{avanceSel.pedido.toLocaleString('es-CL')}</strong> · Fabricado:{' '}
+                                  <strong className="text-success">{avanceSel.producido.toLocaleString('es-CL')}</strong> · Pendiente:{' '}
+                                  <strong className={avanceSel.pendiente > 0 ? 'text-warning-ink' : 'text-success'}>
+                                    {avanceSel.pendiente.toLocaleString('es-CL')} un.
+                                  </strong>
+                                </span>
+                                {avanceSel.pendiente > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setNewProdCantidad(avanceSel.pendiente)}
+                                    className="font-semibold text-accent-ink hover:underline cursor-pointer"
+                                  >
+                                    Usar saldo ({avanceSel.pendiente.toLocaleString('es-CL')})
+                                  </button>
+                                )}
+                              </div>
+                            )}
                             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                               <Field label="Cantidad fabricada" required>
                                 {(f) => (
@@ -3601,6 +4060,11 @@ export default function PipelineVentasPage() {
                                 {(f) => <DateInput {...f} className="t-num" value={newProdFecha} onChange={(e) => setNewProdFecha(e.target.value)} />}
                               </Field>
                             </div>
+                            {avanceSel && newProdCantidad > avanceSel.pendiente && avanceSel.pendiente > 0 && (
+                              <p className="text-xs font-medium text-warning-ink">
+                                Aviso: esta tanda supera el saldo pendiente ({avanceSel.pendiente.toLocaleString('es-CL')} un.) en {(newProdCantidad - avanceSel.pendiente).toLocaleString('es-CL')} un.
+                              </p>
+                            )}
                             <Field label="Responsable">
                               {(f) => (
                                 <Select {...f} value={newProdResponsableId} onChange={(e) => setNewProdResponsableId(e.target.value)}>
@@ -3636,13 +4100,24 @@ export default function PipelineVentasPage() {
                       <div className="divide-y divide-line-subtle">
                         {opProduccionDiaria.map((prod) => (
                           <div key={prod.id} className="py-2 flex items-center justify-between gap-2">
-                            <div>
-                              <span className="font-semibold text-ink">{prod.producto}</span>
+                            <div className="min-w-0">
+                              <span className="font-semibold text-ink block truncate">{prod.producto}</span>
                               <span className="t-caption t-num block">
                                 Fecha: {prod.fecha_produccion} {prod.observaciones ? `· ${prod.observaciones}` : ''}
                               </span>
                             </div>
-                            <StatusBadge tone="success">{prod.cantidad_producida} un.</StatusBadge>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <StatusBadge tone="success">{Number(prod.cantidad_producida).toLocaleString('es-CL')} un.</StatusBadge>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteProduccionDiaria(prod)}
+                                className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-ink-subtle transition hover:bg-danger-soft hover:text-danger"
+                                title="Eliminar registro de producción"
+                                aria-label="Eliminar registro de producción"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -4337,16 +4812,82 @@ export default function PipelineVentasPage() {
 
       <OrdenCompraModal
         isOpen={showCreateOcModal}
-        onClose={() => setShowCreateOcModal(false)}
+        initialOrden={editingOc}
+        onClose={() => { setShowCreateOcModal(false); setEditingOc(null); }}
         oportunidadIdInicial={selectedOp?.id}
         onSuccess={async () => {
           if (!selectedOp) return;
+          const wasEdit = !!editingOc;
+          setEditingOc(null);
           delete ordenesCompraCacheRef.current[selectedOp.id];
           await loadOrdenesCompraOportunidad(selectedOp.id);
           await loadMargenOportunidad(selectedOp.id);
-          await addOportunidadActividad(selectedOp.id, 'Nueva orden de compra vinculada a esta oportunidad.');
+          await addOportunidadActividad(
+            selectedOp.id,
+            wasEdit ? 'Orden de compra actualizada.' : 'Nueva orden de compra vinculada a esta oportunidad.'
+          );
         }}
       />
+
+      <Dialog
+        open={!!payingOc}
+        onClose={() => { if (!payOcLoading) setPayingOc(null); }}
+        title="Pagar Orden de Compra en Caja"
+        description={payingOc ? `${payingOc.numero_oc || payingOc.id.slice(0, 8)} · ${payingOc.proveedor?.nombre || 'Proveedor'}` : undefined}
+        footer={
+          <>
+            <Button onClick={() => setPayingOc(null)} disabled={payOcLoading}>Cancelar</Button>
+            <Button
+              variant="primary"
+              disabled={payOcLoading || !payOcCuentaId}
+              onClick={() => void handleConfirmPayOc()}
+            >
+              {payOcLoading ? 'Registrando pago...' : 'Confirmar pago en Caja'}
+            </Button>
+          </>
+        }
+      >
+        {payingOc && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-line bg-surface-muted/60 p-3 flex items-center justify-between">
+              <span className="text-xs font-medium text-ink-muted">Monto total a egresar</span>
+              <strong className="text-base font-bold text-ink t-num">
+                ${Number(payingOc.monto_total || 0).toLocaleString('es-CL')}
+              </strong>
+            </div>
+            <Field label="Cuenta bancaria de origen" required>
+              {(f) => (
+                <Select {...f} value={payOcCuentaId} onChange={(e) => setPayOcCuentaId(e.target.value)}>
+                  {payOcCuentas.map((c) => (
+                    <option key={c.id} value={c.id}>{c.alias} ({c.banco})</option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <Field label="Subcategoría de Caja">
+              {(f) => (
+                <Select {...f} value={payOcSubcatId} onChange={(e) => setPayOcSubcatId(e.target.value)}>
+                  <option value="">Sin subcategoría</option>
+                  {payOcSubcategorias.map((s) => (
+                    <option key={s.id} value={s.id}>{s.nombre}</option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <Field label="Descripción del egreso">
+              {(f) => (
+                <TextInput
+                  {...f}
+                  value={payOcDescripcion}
+                  onChange={(e) => setPayOcDescripcion(e.target.value)}
+                  placeholder="Ej: Pago OC proveedor..."
+                />
+              )}
+            </Field>
+            {payOcError && <p className="text-xs font-medium text-danger">{payOcError}</p>}
+          </div>
+        )}
+      </Dialog>
 
       <OrdenCompraPdfPreviewModal
         orden={pdfPreviewOc}

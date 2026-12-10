@@ -443,9 +443,10 @@ export default function CajaPage() {
         clienteNombre.toLowerCase().includes(term) ||
         (a.oportunidad?.cliente?.nombre_completo?.toLowerCase().includes(term) ?? false) ||
         (a.oportunidad?.cliente?.razon_social?.toLowerCase().includes(term) ?? false);
+      const matchId = a.id.toLowerCase().includes(term);
       const matchVendedora = a.creado_por_nombre?.toLowerCase().includes(term);
       const matchNota = a.nota?.toLowerCase().includes(term);
-      return matchCodigo || matchTitulo || matchCliente || matchVendedora || matchNota;
+      return matchId || matchCodigo || matchTitulo || matchCliente || matchVendedora || matchNota;
     }
     return true;
   });
