@@ -107,6 +107,27 @@ test('a closed sale returns its client chat to the bot (S4)', async t => {
       assert.notEqual(refused.status, 0);
       assert.match(refused.stderr, /forbidden/);
     });
+    await t.test('only signed-in users can call it; the helpers are internal', () => {
+      for (const role of ['anon', 'service_role']) {
+        const { status, stderr } = spawnSync('psql', [...args, '-c', `BEGIN; SET LOCAL ROLE ${role}; SELECT public.whatsapp_opportunity_auto_release('${op(2)}'); COMMIT;`], opts);
+        assert.notEqual(status, 0, role); assert.match(stderr, /permission denied/, role);
+      }
+      const { status, stderr } = spawnSync('psql', [...args, '-c', `BEGIN; SET LOCAL ROLE authenticated; SELECT public.whatsapp_sale_ends_chat(NULL,'nueva'); COMMIT;`], opts);
+      assert.notEqual(status, 0); assert.match(stderr, /permission denied/);
+    });
+    await t.test('it acts as the holder when the session identity lives only in request.jwt.claims (verifier P1)', () => {
+      // Supabase reads the caller from request.jwt.claims; request.jwt.claim.sub may be absent.
+      sql(`DELETE FROM whatsapp_crm_outbox;
+        CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+          SELECT (nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid $$;`);
+      const { status, stdout, stderr } = spawnSync('psql', [...args, '-c', 'BEGIN;',
+        '-c', `SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claims='{"sub":"${WORKER_AUTH}","role":"authenticated"}';`,
+        '-c', `SELECT jsonb_array_length(public.whatsapp_opportunity_auto_release('${op(2)}'));`,
+        '-c', 'SELECT public.current_usuario_id();', '-c', 'COMMIT;'], opts);
+      assert.equal(stderr, ''); assert.equal(status, 0);
+      assert.deepEqual(stdout.trim().split('\n'), ['1', WORKER], 'released as the holder; the caller is restored');
+      assert.deepEqual(outbox(), [{ type: 'chat.release', contact: 'wa-1', actor: SELLER, seller: SELLER, status: 'sending' }]);
+    });
   } finally {
     if (started) execFileSync('pg_ctl', ['-D', data, '-m', 'fast', 'stop'], opts);
     rmSync(scratch, { recursive: true, force: true });

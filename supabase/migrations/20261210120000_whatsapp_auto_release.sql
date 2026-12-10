@@ -19,12 +19,14 @@ $$;
 
 CREATE FUNCTION public.whatsapp_opportunity_auto_release(p_opportunity_id uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE o public.oportunidades%ROWTYPE; k record; caller text; holder_auth uuid; prepared jsonb; commands jsonb := '[]';
+DECLARE o public.oportunidades%ROWTYPE; k record; caller text; caller_claims text; holder_auth uuid; prepared jsonb; commands jsonb := '[]';
 BEGIN
   IF NOT public.is_active_user() THEN RAISE EXCEPTION 'forbidden'; END IF;
   SELECT * INTO o FROM public.oportunidades WHERE id=p_opportunity_id;
   IF NOT FOUND OR NOT public.whatsapp_sale_ends_chat(o.perdida_at,o.estado_pipeline::text) THEN RETURN commands; END IF;
+  -- Supabase may read the session from either setting; act as the holder in both, restore both.
   caller := current_setting('request.jwt.claim.sub',true);
+  caller_claims := current_setting('request.jwt.claims',true);
   FOR k IN
     SELECT w.contact_id,w.crm_seller_id
     FROM public.whatsapp_contacts c JOIN public.whatsapp_contact_ownership w USING (contact_id)
@@ -44,6 +46,7 @@ BEGIN
     CONTINUE WHEN holder_auth IS NULL;
     BEGIN
       PERFORM set_config('request.jwt.claim.sub',holder_auth::text,true);
+      PERFORM set_config('request.jwt.claims',jsonb_set(coalesce(nullif(caller_claims,'')::jsonb,'{}'),'{sub}',to_jsonb(holder_auth::text))::text,true);
       prepared := public.whatsapp_contact_chat_prepare(k.contact_id,'chat.release',NULL,NULL);
       commands := commands || jsonb_build_array(prepared);
     EXCEPTION WHEN OTHERS THEN
@@ -51,6 +54,7 @@ BEGIN
       NULL;
     END;
     PERFORM set_config('request.jwt.claim.sub',coalesce(caller,''),true);
+    PERFORM set_config('request.jwt.claims',coalesce(caller_claims,''),true);
   END LOOP;
   RETURN commands;
 END $$;
