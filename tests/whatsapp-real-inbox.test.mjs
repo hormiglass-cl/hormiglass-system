@@ -831,6 +831,31 @@ describe('grouped contact inbox', () => {
     assert.deepEqual(requests, [], 'a CRM-only sale never notifies the assistant');
     assert.deepEqual(posts, []);
   });
+  test('ownership S1: a chat row shows its unanswered customer messages; a seller-held one is urgent', { timeout: 30000 }, async t => {
+    const open = await openInbox();
+    const { page, row, posts } = await open(t, { width: 1440, height: 900 });
+    await check(row(ana)).toBeVisible();
+    await showContacts(page);
+    await page.evaluate(() => {
+      const [group, upsert] = window.inboxFixture.contactRows;
+      Object.assign(group, { owner: 'human', holder_name: 'Vendedora de prueba', unanswered: 3 });
+      Object.assign(upsert, { unanswered: 1 });
+      window.dispatchEvent(new Event('focus'));
+    });
+    const badge = name => row(name).getByLabel(/sin responder/);
+    await check(badge(groupedName)).toHaveText('3');
+    await check(badge(groupedName)).toHaveAttribute('aria-label', '3 mensajes sin responder');
+    await check(row(groupedName)).toHaveAttribute('data-urgent', 'true');
+    await check(row(groupedName)).toContainText('Urgente');
+    await check(badge('Solo ficha')).toHaveAttribute('aria-label', '1 mensaje sin responder');
+    await check(row('Solo ficha')).not.toHaveAttribute('data-urgent', 'true');
+    await check(row('Solo ficha')).not.toContainText('Urgente');
+    // A reply clears the count: the row shows no badge.
+    await page.evaluate(() => { window.inboxFixture.contactRows[0].unanswered = 0; window.dispatchEvent(new Event('focus')); });
+    await check(badge(groupedName)).toHaveCount(0);
+    await check(row(groupedName)).not.toHaveAttribute('data-urgent', 'true');
+    assert.deepEqual(posts, []);
+  });
   test('S3d.2: in-flight commands and feedback stay with their selected cases', { timeout: 30000 }, async t => {
     const open = await openInbox();
     const { page, row, card, posts } = await open(t, { width: 1440, height: 900 }, '', [

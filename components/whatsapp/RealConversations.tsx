@@ -7,7 +7,7 @@ import { createClient } from '../../lib/supabase/client';
 import { useAuth } from '../../lib/context/AuthContext';
 import { watchChatState } from '../../lib/whatsapp/chat-refresh';
 import { attendedBy, chatKeyOf, contactLabel, conversationFilters, previewPrefix, type ConversationFilter } from '../../lib/whatsapp/conversations';
-import { contactStateLabel, filterInbox, inboxKey, matchesEpisode, singleContext, type InboxRow } from '../../lib/whatsapp/contact-inbox';
+import { contactStateLabel, filterInbox, inboxKey, matchesEpisode, singleContext, unansweredState, type InboxRow } from '../../lib/whatsapp/contact-inbox';
 import { formatListTimestamp } from '../../lib/whatsapp/format';
 import { Button, CodeStamp, EmptyState } from '../ui/crm';
 import { ContactAvatar } from './ChatPrimitives';
@@ -26,9 +26,10 @@ function Row({ entry, selected, now, onSelect }: { entry: InboxRow; selected: bo
   const human = row.owner === 'human';
   const OwnerIcon = human ? UserRound : Sparkles;
   const name = contactLabel(row);
-  return <li><button type="button" aria-pressed={selected} onClick={(event) => onSelect(inboxKey(entry), event.currentTarget)}
+  const pending = unansweredState(entry);
+  return <li><button type="button" aria-pressed={selected} data-urgent={pending.urgent || undefined} onClick={(event) => onSelect(inboxKey(entry), event.currentTarget)}
     className={clsx('flex min-h-[72px] w-full cursor-pointer items-center gap-3 border-l px-4 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
-      selected ? 'border-accent bg-accent-soft' : 'border-transparent bg-surface hover:bg-surface-muted')}>
+      selected ? 'border-accent bg-accent-soft' : pending.urgent ? 'border-danger bg-danger-soft hover:bg-danger-soft' : 'border-transparent bg-surface hover:bg-surface-muted')}>
     <span className={clsx('relative flex shrink-0 rounded-full ring-[1.5px] ring-offset-2 ring-offset-transparent', human ? 'ring-success-line' : 'ring-info-line')}>
       <ContactAvatar name={name} size="lg" />
       <span className={clsx('absolute -bottom-1 -right-1 grid size-5 place-items-center rounded-full border-2 border-surface', human ? 'bg-success-soft text-success' : 'bg-info-soft text-info')}><OwnerIcon size={11} strokeWidth={2.5} aria-hidden /></span>
@@ -36,12 +37,17 @@ function Row({ entry, selected, now, onSelect }: { entry: InboxRow; selected: bo
     <span className="min-w-0 flex-1 space-y-0.5">
       <span className="flex items-baseline justify-between gap-2">
         <span className="truncate text-[15px] font-semibold text-ink">{name}</span>
-        {!Number.isNaN(at) && <time dateTime={new Date(at).toISOString()} className="t-micro t-num shrink-0 font-medium text-ink-muted">{formatListTimestamp(at, now)}</time>}
+        <span className="flex shrink-0 items-center gap-1.5">
+          {!Number.isNaN(at) && <time dateTime={new Date(at).toISOString()} className="t-micro t-num font-medium text-ink-muted">{formatListTimestamp(at, now)}</time>}
+          {pending.count > 0 && <span aria-label={`${pending.count} ${pending.count === 1 ? 'mensaje' : 'mensajes'} sin responder`}
+            className={clsx('t-micro t-num grid h-5 min-w-5 place-items-center rounded-full px-1.5 font-semibold text-white', pending.urgent ? 'bg-danger' : 'bg-accent')}>{pending.count}</span>}
+        </span>
       </span>
       <span className="t-caption block truncate">{last ? <>{previewPrefix(row)}{last.text || 'Mensaje sin texto'}</> : 'Sin mensajes todavía'}</span>
       <span className="mt-0.5 flex items-center gap-2">
         {code && <CodeStamp>{code}</CodeStamp>}
         {entry.kind === 'contact' && entry.state && <span className="t-micro truncate text-ink" title={contactStateLabel(entry.state)}>{contactStateLabel(entry.state)}</span>}
+        {pending.urgent && <span className="t-micro shrink-0 font-semibold text-danger">Urgente</span>}
         <span className={clsx('t-micro truncate', human ? 'text-success' : 'text-info')}>{attendedBy(row)}</span>
       </span>
     </span>

@@ -13,6 +13,8 @@ export type InboxContact = Pick<ConversationSummary, 'contact_name' | 'phone' | 
   handoffs: ContactCase[];
   context: { conversation_id: string; opportunity_id: string | null } | null;
   opportunity_link?: { can_create: boolean };
+  /** Customer messages since the last outbound reply; cleared only by a reply. */
+  unanswered?: number;
 };
 
 export type InboxRow = InboxContact | { kind: 'legacy'; legacy: ConversationSummary };
@@ -61,3 +63,9 @@ const stages = new Map(Object.entries({
 
 export const contactStateLabel = (id: string) => states.get(id) ?? id;
 export const contactStageLabel = (id: string) => stages.get(id) ?? id;
+
+/** The row's unanswered customer messages, and whether they are urgent (a seller holds the chat). */
+export function unansweredState(row: InboxRow): { count: number; urgent: boolean } {
+  const count = row.kind === 'contact' && Number.isInteger(row.unanswered) && (row.unanswered as number) > 0 ? row.unanswered as number : 0;
+  return { count, urgent: count > 0 && row.kind === 'contact' && row.owner === 'human' };
+}

@@ -1,0 +1,62 @@
+# WhatsApp chat ownership: CRM side
+
+- **Objective:** CRM side of the seller-held chat model agreed with the bot team (`docs/integrations/whatsapp-chat-ownership-*.md`).
+- **Branch:** `feat/whatsapp-chat-ownership`, stacked on `feat/whatsapp-client-chat`.
+- **Delivery and tests:** strategy ask-on-risk; forecast is about 1,200 authored lines. Runner: `node --test tests/*.test.mjs`, with disposable Postgres for SQL and Playwright fixtures for the browser.
+
+## Specs
+
+- **S1 — Unanswered count on the conversation row.**
+  - User: «quiero que aparezca que hay x cantidad de mensajes sin leer y que aparezca el numero dentro del recuadro del chat en la lista de conversaciones».
+  - Count rule, chosen with «la 2» (al responder): customer messages since the last outbound reply. The number clears only when someone answers, not when the chat is opened.
+  - A held chat with a count is highlighted as urgent.
+- **S2 — Urgent alert to the holding seller.**
+  - User: «quiero que esos avisos en el crm sean como urgentes».
+  - When the customer writes in a chat held from the CRM, the holder gets an urgent alert.
+  - The alert is not repeated per message while the previous one is still pending.
+- **S3 — Escalation.**
+  - After 2 business hours without a reply, a second alert goes to the seller; after that, an alert goes to an admin.
+  - The admin can reply, reassign or return the chat to the bot.
+  - Business hours and the admin delay are pending from the user.
+- **S4 — Automatic return on close.** Agreed with «Esta bien asi.»
+  - Lost sale: the chat returns to the bot immediately.
+  - Won sale: the chat stays with the seller through production/delivery and returns at Finalizado/Entregado (`prod_finalizado` / `rev_entregado`).
+  - Exception: no return while the client has another active sale.
+  - Only chats held from the CRM (`source: "crm"`). No `reason` in `chat.release` until the bot accepts it.
+- **S5 — Resolve and release.**
+  - User: «si, hagamoslo como dicen ellos». `handoff.resolved` no longer releases the chat.
+  - For a legacy conversation without a 1.3 contact, the CRM sends `chat.release` after the `200` of `handoff.resolved`, because the chat leaves the inbox.
+
+## Tasks
+
+| ID | Specs | Route | Status | Evidence |
+|---|---|---|---|---|
+| T1 | S1 | inline | done | SQL 7/7 RED (missing migration) → GREEN; browser test RED (no badge) → GREEN; suite 411/411; tsc clean |
+| T2 | S2 | inline | todo | |
+| T3 | S3 | inline | blocked: business hours | |
+| T4 | S4 | inline | todo | |
+| T5 | S5 | inline | todo | |
+
+## Log
+
+- **L1. 2026-12-10.** User: «Si, dale». This answered: «podemos arrancar la parte del CRM: el contador de mensajes sin responder, los avisos urgentes con el paso al administrador y la devolución automática al perder o terminar una venta».
+- **L2.** Earlier verbatim decisions:
+  - «dale, pero quiero que esos avisos en el crm sean como urgentes y quiero que aparezca que hay x cantidad de mensajes sin leer y que aparezca el numero dentro del recuadro del chat en la lista de conversaciones»;
+  - «la 2»;
+  - «Esta bien asi.»;
+  - «si, hagamoslo como dicen ellos».
+- **L3. Mapping (explorer).**
+  - Messages: `whatsapp_messages.content` holds direction, sender and sent_at.
+  - Contact ownership: `whatsapp_contact_ownership`, with source and `updated_at`.
+  - Inbox RPC: `whatsapp_contact_inbox`, last patched in `20261128190000`.
+  - Notifications: `notificaciones`, with free-text `tipo` and no priority column.
+  - No system release path exists: the outbox `actor_id` is a NOT NULL user.
+  - The lifecycle trigger is `zz_whatsapp_lifecycle_opportunity_changed`, with the competitor helpers.
+  - The only scheduler precedent is `pg_cron`.
+- **L4.** Agreement docs committed in b61ef90.
+- **L5. T1 done.**
+  - `whatsapp_contact_unanswered(contact)` returns the count of customer messages after the last outbound reply in any episode, plus the oldest one (`since`).
+  - The inbox row gains `unanswered`.
+  - The list row shows a badge, plus «Urgente» and danger styling when a seller holds the chat.
+  - The only eslint error (setState in an effect) is pre-existing on the base.
+  - Risk: none. Additive read function and patched read RPC; no stored data changes.
