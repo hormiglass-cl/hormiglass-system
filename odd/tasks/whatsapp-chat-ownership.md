@@ -15,9 +15,9 @@
   - When the customer writes in a chat held from the CRM, the holder gets an urgent alert.
   - The alert is not repeated per message while the previous one is still pending.
 - **S3 — Escalation.**
-  - After 2 business hours without a reply, a second alert goes to the seller; after that, an alert goes to an admin.
-  - The admin can reply, reassign or return the chat to the bot.
-  - Business hours and the admin delay are pending from the user.
+  - After 2 business hours without a reply, a second alert goes to the seller. Done in T3a.
+  - Deferred by the user (L11): the admin alert, and the admin replying, reassigning or returning the chat to the bot.
+  - Business hours are an assumption until the user confirms them: Monday to Friday, 9:00 to 18:00 Chile time. They are stored in `whatsapp_business_hours`.
 - **S4 — Automatic return on close.** Agreed with «Esta bien asi.»
   - Lost sale: the chat returns to the bot immediately.
   - Won sale: the chat stays with the seller through production/delivery and returns at Finalizado/Entregado (`prod_finalizado` / `rev_entregado`).
@@ -33,7 +33,8 @@
 |---|---|---|---|---|
 | T1 | S1 | inline | done | SQL 7/7 RED (missing migration) → GREEN; browser test RED (no badge) → GREEN; suite 411/411; tsc clean |
 | T2 | S2 | inline | done | SQL 6/6 RED (missing migration) → GREEN; helper 2/2 RED → GREEN; suite 419/419; tsc + eslint clean |
-| T3 | S3 | inline | blocked: business hours | |
+| T3a | S3 (seller) | inline | done | SQL 8/8 RED (missing migration) → GREEN |
+| T3b | S3 (admin) | — | deferred by the user | |
 | T4 | S4 | inline | done (verified) | SQL 8/8 RED (missing migration) → GREEN; route 5/5 RED (missing module) → GREEN; helper 2/2 (written before its test, RED not observed); suite 434/434; tsc + eslint clean |
 | T5 | S5 | inline | done | SQL 5/5 RED (missing migration) → GREEN; route tests: existing S3 expectation updated (intended change), 2 new tests; suite 443/443; tsc + eslint clean |
 
@@ -95,3 +96,10 @@
   - R3-002: the Ventas wiring is untested.
   - R3-003: the lead-link and multi-contact branches are untested.
   - R3-004: an unset claim is restored as `''` instead of NULL.
+- **L11. 2026-12-10, user:** «mmm, dejemos pendientes los avisos a los administradores, pero si deja listo el segundo aviso tambien para la vendedora»
+- **L12. T3a done.**
+  - `whatsapp_held_chat_reminders(now)` runs from pg_cron every 10 minutes; the schedule is skipped where pg_cron is missing.
+  - It alerts the holder once per unanswered stretch, after 2 business hours from the oldest unanswered message.
+  - The alert is a `whatsapp_urgente` notification with entity `whatsapp_contact_reminder:<contact>`, so it shows in the urgent UI with no UI change.
+  - Hours are an assumption (Monday to Friday, 9:00–18:00) and holidays are not modelled.
+  - Risk: item 4 (a scheduled job). Mitigated with a try-lock and a per-contact exception block.
