@@ -17,7 +17,7 @@
 - **S3 — Escalation.**
   - After 2 business hours without a reply, a second alert goes to the seller. Done in T3a.
   - Deferred by the user (L11): the admin alert, and the admin replying, reassigning or returning the chat to the bot.
-  - Business hours are an assumption until the user confirms them: Monday to Friday, 9:00 to 18:00 Chile time. They are stored in `whatsapp_business_hours`.
+  - Business hours (L13) are stored in `whatsapp_business_hours`: Monday–Wednesday 8:00–18:00, Thursday–Friday 8:00–17:00, Saturday 8:00–13:00, Chile time.
 - **S4 — Automatic return on close.** Agreed with «Esta bien asi.»
   - Lost sale: the chat returns to the bot immediately.
   - Won sale: the chat stays with the seller through production/delivery and returns at Finalizado/Entregado (`prod_finalizado` / `rev_entregado`).
@@ -103,3 +103,4 @@
   - The alert is a `whatsapp_urgente` notification with entity `whatsapp_contact_reminder:<contact>`, so it shows in the urgent UI with no UI change.
   - Hours are an assumption (Monday to Friday, 9:00–18:00) and holidays are not modelled.
   - Risk: item 4 (a scheduled job). Mitigated with a try-lock and a per-contact exception block.
+- **L13. 2026-12-10, user:** «busca los horarios en la pagina de hormiglass.cl». Found on https://www.hormiglass.cl/contacto/: Monday–Wednesday 8:00–18:00, Thursday–Friday 8:00–17:00, Saturday 8:00–13:00. These replace the Monday–Friday 9:00–18:00 assumption.

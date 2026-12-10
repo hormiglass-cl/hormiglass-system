@@ -48,22 +48,22 @@ test('a seller-held chat still unanswered after 2 business hours gets a second u
       INSERT INTO whatsapp_contact_ownership (contact_id,version,owner,crm_seller_id,source) VALUES
         ('wa-held',1,'human','${seller}','crm'), ('wa-bot',1,'bot',NULL,NULL), ('wa-clickup',1,'human','${seller}','clickup');`);
 
-    await t.test('business time counts only Monday to Friday, 9:00 to 18:00 Chile time', () => {
-      assert.equal(business('2026-12-10T20:00:00Z', '2026-12-11T13:00:00Z'), '02:00:00', 'Thu 17:00 to Fri 10:00');
-      assert.equal(business('2026-12-11T20:30:00Z', '2026-12-14T12:30:00Z'), '01:00:00', 'Fri 17:30 to Mon 09:30, weekend excluded');
-      assert.equal(business('2026-12-12T12:00:00Z', '2026-12-13T21:00:00Z'), '00:00:00', 'weekend only');
+    await t.test('business time follows the published hours, Chile time', () => {
+      assert.equal(business('2026-12-10T20:00:00Z', '2026-12-11T13:00:00Z'), '02:00:00', 'Thu 17:00 (closed) to Fri 10:00');
+      assert.equal(business('2026-12-11T20:30:00Z', '2026-12-14T12:30:00Z'), '06:30:00', 'Fri 17:30 to Mon 09:30: Saturday 8-13 counts');
+      assert.equal(business('2026-12-12T12:00:00Z', '2026-12-13T21:00:00Z'), '04:00:00', 'Saturday 9:00 to Sunday: only Saturday until 13:00');
       assert.equal(business('2026-12-10T22:00:00Z', '2026-12-10T21:00:00Z'), '00:00:00', 'reversed range');
     });
     await t.test('under 2 business hours there is no second alert', () => {
       message('c-held', 'inbound', '2026-12-10T19:30:00Z');
       message('c-bot', 'inbound', '2026-12-10T19:30:00Z');
       message('c-clickup', 'inbound', '2026-12-10T19:30:00Z');
-      assert.equal(remind('2026-12-10T21:00:00Z'), 0, 'Thu 16:30 to 18:00 is 1.5 business hours');
+      assert.equal(remind('2026-12-10T21:00:00Z'), 0, 'Thu 16:30 to closing at 17:00 is 0.5 business hours');
       assert.equal(remind('2026-12-11T12:00:00Z'), 0, 'overnight does not count');
       assert.deepEqual(reminders(), []);
     });
     await t.test('after 2 business hours the holder gets one second alert that opens the chat', () => {
-      assert.equal(remind('2026-12-11T12:30:00Z'), 1, 'Fri 09:30 completes 2 business hours');
+      assert.equal(remind('2026-12-11T12:30:00Z'), 1, 'Fri 08:00 to 09:30 adds 1.5: 2 business hours');
       assert.deepEqual(reminders(), [{ user: seller, link: '/conversaciones?conversacion=c-held', entity: 'whatsapp_contact_reminder:wa-held',
         message: 'Urgente: Juan Cliente lleva más de 2 horas hábiles esperando respuesta por WhatsApp.' }]);
     });

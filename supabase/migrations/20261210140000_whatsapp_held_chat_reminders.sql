@@ -13,9 +13,11 @@ CREATE TABLE public.whatsapp_business_hours (
 );
 ALTER TABLE public.whatsapp_business_hours ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.whatsapp_business_hours FROM PUBLIC,anon,authenticated;
--- Assumption until the company confirms its hours: Monday to Friday, 9:00 to 18:00.
-INSERT INTO public.whatsapp_business_hours (isodow,opens,closes)
-  SELECT d,'09:00','18:00' FROM generate_series(1,5) d;
+-- Published hours (hormiglass.cl/contacto, 2026-12-10): Monday to Wednesday 8:00-18:00,
+-- Thursday and Friday 8:00-17:00, Saturday 8:00-13:00.
+INSERT INTO public.whatsapp_business_hours (isodow,opens,closes) VALUES
+  (1,'08:00','18:00'),(2,'08:00','18:00'),(3,'08:00','18:00'),
+  (4,'08:00','17:00'),(5,'08:00','17:00'),(6,'08:00','13:00');
 
 -- Business time between two instants, counted in America/Santiago.
 CREATE FUNCTION public.whatsapp_business_time(p_from timestamptz, p_to timestamptz) RETURNS interval
