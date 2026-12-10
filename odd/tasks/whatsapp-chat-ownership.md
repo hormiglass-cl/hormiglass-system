@@ -137,4 +137,7 @@
   - `whatsapp_opportunity_auto_release` sets the reason, then clears it.
   - Tests: SQL 9/9, RED (missing migration) → GREEN; suite 461/461.
   - Docs: `whatsapp-events.md` and the test cases were updated.
-  - Risk: item 3, a change to the outbound contract the bot consumes. It was requested, and the bot confirmed it accepts these 4 values.
+  - Risk: none. It changes the outbound contract, but the change was requested and the bot confirmed it accepts these 4 values (requested contract changes are not high risk by themselves).
+- **L19. Release reason applied to hormiglass-dev** through the MCP; the drift guard passed.
+  - Read-only check: the 3 prepare paths call `whatsapp_release_reason(seller,actor)`.
+  - The helper and `whatsapp_contact_chat_prepare` are not executable by `authenticated`.
