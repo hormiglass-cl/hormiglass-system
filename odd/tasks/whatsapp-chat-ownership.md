@@ -34,8 +34,8 @@
 | T1 | S1 | inline | done | SQL 7/7 RED (missing migration) → GREEN; browser test RED (no badge) → GREEN; suite 411/411; tsc clean |
 | T2 | S2 | inline | done | SQL 6/6 RED (missing migration) → GREEN; helper 2/2 RED → GREEN; suite 419/419; tsc + eslint clean |
 | T3 | S3 | inline | blocked: business hours | |
-| T4 | S4 | inline | done, verifier pending | SQL 8/8 RED (missing migration) → GREEN; route 5/5 RED (missing module) → GREEN; helper 2/2 (written before its test, RED not observed); suite 434/434; tsc + eslint clean |
-| T5 | S5 | inline | todo | |
+| T4 | S4 | inline | done (verified) | SQL 8/8 RED (missing migration) → GREEN; route 5/5 RED (missing module) → GREEN; helper 2/2 (written before its test, RED not observed); suite 434/434; tsc + eslint clean |
+| T5 | S5 | inline | done | SQL 5/5 RED (missing migration) → GREEN; route tests: existing S3 expectation updated (intended change), 2 new tests; suite 443/443; tsc + eslint clean |
 
 ## Log
 
@@ -80,3 +80,12 @@
   - Route `POST /api/integrations/whatsapp/chat/auto-release` sends each prepared body and records it with the service key. Ventas calls it fire-and-forget after «Marcar como perdida» and after a move to Finalizado/Entregado.
   - Gap: stage changes made outside Ventas (DB or other pages) do not release; the chat stays with the seller, whose alerts still fire.
   - Risk: item 2 (security). Holder impersonation inside a SECURITY DEFINER function, callable by any active user; an independent verifier is required.
+- **L8. Independent verifier on 93be9ca: S4 met, no blockers; S1 and S2 unaffected.**
+  - Minor finding: the holder was impersonated only through `request.jwt.claim.sub`. A Supabase `auth.uid()` that reads only `request.jwt.claims` made the release silently not happen; it failed closed.
+  - Reproduced as a regression test, RED (0 released) → GREEN. Fixed by setting and restoring both settings.
+  - Also added a grants test. Other suggested probes (lead-link branch, multi-contact loop) are noted, not added.
+- **L9. T5 done.**
+  - `whatsapp_resolve_release(conversation)` returns NULL for a 1.3-contact conversation, and for one not held from the CRM. Otherwise it prepares the release through the existing `whatsapp_conversation_chat_command`; refusals return NULL.
+  - The handoff route calls it **before** a conversation-keyed resolve and sends and records it; failures are ignored. Before, not after: once resolved, `whatsapp_conversation_handoff` no longer finds the case, so the command answers `chat_not_linked`. A resolve's `sending` row would also block the release.
+  - Deviation from the confirmation doc, which said «después del 200»: the order is release, then resolve. The outcome for the bot is the same.
+  - Risk: none. Additive RPC; the release reuses the existing holder/admin rule.

@@ -92,10 +92,46 @@ test('S3: each chat key and action calls its handoff RPC; refusals map to HTTP s
       const response = await handoff(payload);
       assert.equal(response.status, status, code);
       assert.deepEqual(await response.json(), { error: status === 500 ? 'command_failed' : code === 'anon' ? 'forbidden' : code });
-      assert.deepEqual(s.rpcCalls, [call]);
+      // S5 (chat ownership): a legacy conversation's resolve first offers its chat back to the bot.
+      const release = { name: 'whatsapp_resolve_release', args: { p_conversation_id: 'wa-chat' } };
+      assert.deepEqual(s.rpcCalls, payload.conversation_id && payload.action === 'resolve' ? [release, call] : [call]);
       assert.equal(s.fetches.length, 0, 'refused commands send nothing');
     }
   }
+});
+
+const resolveBody = `{"schema_version":1,"protocol_revision":"1.2","event_id":"crm-r","type":"handoff.resolved","occurred_at":"2026-11-24T12:00:00Z","data":{"handoff_id":"wa-h1","crm_seller_id":"${seller}"}}`;
+const releaseBody = `{"schema_version":1,"protocol_revision":"1.2","event_id":"crm-l","type":"chat.release","occurred_at":"2026-11-24T12:00:00Z","data":{"conversation_id":"wa-chat","crm_seller_id":"${seller}","ownership_version":2}}`;
+test('chat ownership S5: resolving a legacy case sends its prepared chat release before the resolve, even if the bot refuses it', async () => {
+  configure();
+  for (const [releaseStatus, releaseReply] of [[200, { result: 'applied', ownership_version: 3 }], [409, { error: 'ownership_conflict' }]]) {
+    const s = stubs({
+      rpc: name => name === 'whatsapp_resolve_release' ? { data: { event_id: 'crm-l', body: releaseBody, reused: false }, error: null }
+        : { data: { event_id: 'crm-r', body: resolveBody, reused: false }, error: null },
+      bot: init => JSON.parse(init.body).type === 'chat.release' ? reply(releaseStatus, releaseReply) : reply(200, { result: 'applied' }),
+    });
+    const response = await handoff({ conversation_id: 'wa-chat', action: 'resolve' });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).type, 'handoff.resolved');
+    assert.deepEqual(s.botCalls().map(call => JSON.parse(call.init.body).type), ['chat.release', 'handoff.resolved']);
+    const recorded = s.fetches.filter(f => f.target.endsWith('/whatsapp_chat_command_result')).map(f => JSON.parse(f.init.body).p_event_id);
+    assert.deepEqual(recorded, ['crm-l', 'crm-r']);
+  }
+});
+
+test('chat ownership S5: nothing to release (or a refused release) leaves the resolve unchanged; acknowledgements never release', async () => {
+  configure();
+  for (const release of [{ data: null, error: null }, { data: null, error: { code: 'P0001', message: 'forbidden' } }]) {
+    const s = stubs({ rpc: name => name === 'whatsapp_resolve_release' ? release : { data: { event_id: 'crm-r', body: resolveBody, reused: false }, error: null },
+      bot: () => reply(200, { result: 'applied' }) });
+    const response = await handoff({ conversation_id: 'wa-chat', action: 'resolve' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(s.botCalls().map(call => JSON.parse(call.init.body).type), ['handoff.resolved']);
+  }
+  const s = stubs({ rpc: () => ({ data: { event_id: 'crm-a', body: ackBody, reused: false }, error: null }), bot: () => reply(200, { result: 'applied' }) });
+  await handoff({ conversation_id: 'wa-chat', action: 'acknowledge' });
+  await handoff({ opportunity_id: op, action: 'resolve' });
+  assert.ok(s.rpcCalls.every(call => call.name !== 'whatsapp_resolve_release'));
 });
 
 const guardedRequests = [
