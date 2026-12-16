@@ -1,0 +1,27 @@
+{
+  "title": "Oportunidad · dimensiones con Impeccable",
+  "brief": "Refinamiento Operate, no rediseño. Tres réplicas autocontenidas con datos ficticios, mismo contenido y topología. Comparador externo contra la misma base compacta del código: rail 208px, resumen 14px, textarea 48px. No es una captura de la aplicación autenticada. Sin zoom, fuentes reducidas, reordenamiento ni sidebar contraído. Ver EVIDENCE.md para límites y mediciones de las maquetas.",
+  "artboards": [
+    {
+      "file": "01-summary.html",
+      "title": "Más ancho para el resumen",
+      "tradeoff": "Rail 208→192px y padding lateral del resumen 14→12px. Recupera 20px útiles de resumen, sin cambiar el ancho del chat ni su altura. Las etiquetas largas del rail pueden ocupar dos líneas.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "02-chat.html",
+      "title": "Más altura para el chat",
+      "tradeoff": "Mantiene anchos. Quita aire vertical de toolbar, tabs, identidad, estado y compositor; conserva el textarea de 48px y controles. Recupera 40px de historial. La cabecera del contacto queda más ajustada.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "03-balanced.html",
+      "title": "Equilibrada",
+      "tradeoff": "Recupera 20px útiles de resumen y 16px de historial. Rail de 192px, padding de 12px y ajustes moderados en toolbar, tabs e identidad. Conserva el aire del estado y del comentario interno.",
+      "width": 1280,
+      "height": 720
+    }
+  ]
+}

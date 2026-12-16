@@ -1,0 +1,27 @@
+{
+  "title": "Oportunidad · estilo tarea de ClickUp",
+  "brief": "Comparar tres formas de abrir la oportunidad desde el pipeline. Sidebar del CRM expandido y panel de comunicación a la izquierda, con Actividad y WhatsApp siempre abiertos dentro de la tarea.",
+  "artboards": [
+    {
+      "file": "01-task-full.html",
+      "title": "Vista de tarea amplia",
+      "tradeoff": "La oportunidad reemplaza el área de trabajo y aprovecha todo el ancho junto al sidebar.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "02-task-modal.html",
+      "title": "Modal sobre el pipeline",
+      "tradeoff": "El pipeline queda visible detrás y se vuelve a él al cerrar la oportunidad.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "03-task-side.html",
+      "title": "Panel lateral de tarea",
+      "tradeoff": "La oportunidad se ancla a la derecha; una franja del pipeline queda visible a la izquierda.",
+      "width": 1280,
+      "height": 720
+    }
+  ]
+}

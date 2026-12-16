@@ -1,0 +1,27 @@
+{
+  "title": "Oportunidad actual · solo dimensiones",
+  "brief": "Comparación a 1280 × 720. Misma posición y orden de elementos que la captura existente. La comparación usa una réplica con datos ficticios; no modifica la app.",
+  "artboards": [
+    {
+      "file": "01-spacing.html",
+      "title": "Menos aire",
+      "tradeoff": "Reduce rellenos y separaciones. Mantiene el tamaño del texto, los controles y el ancho del menú interno.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "02-compact.html",
+      "title": "Compacta sin achicar texto",
+      "tradeoff": "Reduce rellenos, alturas de controles y ancho del menú interno; las tres columnas conservan su posición.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "03-scale.html",
+      "title": "Oportunidad al 90%",
+      "tradeoff": "Reduce proporcionalmente el tamaño de los elementos dentro de la oportunidad. El sidebar y el resto del CRM no cambian.",
+      "width": 1280,
+      "height": 720
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "title": "Oportunidad · tres formas de trabajar",
+  "brief": "Rediseño estructural de la oportunidad Hormiglass: tres flujos Operate en la identidad existente, no ajustes de densidad. Mismo caso ficticio OP-WA-2048 y sidebar CRM abierto en escritorio. HTML autocontenido, acciones locales explícitas, sin backend ni envíos. Las propuestas anteriores se conservan y la app real no cambia.",
+  "artboards": [
+    {"file":"01-workbench.html","title":"Mesa comercial","tradeoff":"Datos editables y WhatsApp visibles en paralelo; actividad interna junto al trabajo comercial. Facilita preparar una oferta sin perder contexto, pero el historial tiene menos ancho y los documentos requieren cambiar de sección.","width":1280,"height":720},
+    {"file":"02-conversation.html","title":"Conversación primero","tradeoff":"WhatsApp domina y un inspector reúne lo esencial. Favorece entender y responder; el trabajo documental queda en desplegables y la actividad interna requiere abrir su región propia.","width":1280,"height":720},
+    {"file":"03-progress.html","title":"Avance y siguiente acción","tradeoff":"Etapas inspeccionables y una tarea central con responsable, siguiente acción y documento requerido. Aclara los traspasos, a cambio de mostrar menos conversación y no ofrecer edición de todos los datos en la vista principal.","width":1280,"height":720}
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "title": "Oportunidad · pantalla de 13 pulgadas",
+  "brief": "Comparar tres distribuciones para una ventana de 1280 × 720 CSS px, sin reducir el tamaño de letra ni sacrificar la comunicación. Datos ficticios; interacciones locales.",
+  "artboards": [
+    {
+      "file": "01-compact-split.html",
+      "title": "Dos paneles, sin riel",
+      "tradeoff": "Resumen y WhatsApp quedan visibles juntos; la navegación interna pasa a pestañas.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "02-tabbed-focus.html",
+      "title": "Una vista por vez",
+      "tradeoff": "Más ancho para cada tarea; alternás entre el resumen y WhatsApp.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "03-chat-drawer.html",
+      "title": "WhatsApp bajo demanda",
+      "tradeoff": "El resumen gana todo el ancho cuando el chat está cerrado; al abrirlo, el chat tapa parte de la ficha.",
+      "width": 1280,
+      "height": 720
+    }
+  ]
+}

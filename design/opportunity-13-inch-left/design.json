@@ -1,0 +1,27 @@
+{
+  "title": "Oportunidad · sidebar abierto y comunicación a la izquierda",
+  "brief": "Tres variantes a 1280 × 720 CSS px con sidebar principal expandido; Actividad interna y WhatsApp permanecen visibles a la izquierda de la ficha.",
+  "artboards": [
+    {
+      "file": "01-activity-first.html",
+      "title": "Actividad arriba, WhatsApp abajo",
+      "tradeoff": "Actividad breve arriba; WhatsApp gana altura abajo. La ficha queda visible a la derecha.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "02-chat-first.html",
+      "title": "WhatsApp arriba, Actividad abajo",
+      "tradeoff": "El chat y su estado aparecen primero. Actividad queda debajo con el comentario interno siempre a mano.",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "file": "03-parallel.html",
+      "title": "Actividad y WhatsApp en paralelo",
+      "tradeoff": "Dos columnas a la izquierda: podés leer la actividad y el chat a la vez, a cambio de líneas más cortas y una ficha más angosta.",
+      "width": 1280,
+      "height": 720
+    }
+  ]
+}
