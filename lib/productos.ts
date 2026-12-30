@@ -67,3 +67,23 @@ export function siguienteCodigo(prefijo: string, codigosExistentes: string[]): {
 export function etiquetaProducto(p: Pick<ProductoCatalogo, 'nombre' | 'medidas' | 'color'>): string {
   return [p.nombre, p.medidas, p.color].filter((parte) => parte && String(parte).trim()).join(' · ');
 }
+
+/** Descripción comercial multilínea para cotizaciones al cliente (sin SKU ni prefijo de proveedor). */
+export function descripcionCotizacionProducto(
+  p: Pick<ProductoCatalogo, 'nombre' | 'color' | 'subcategoria' | 'medidas'>
+): string {
+  const nombre = p.nombre.trim();
+  const lineas: string[] = [nombre];
+  if (p.color?.trim()) lineas.push(`Color: ${p.color.trim()}`);
+  const sub = p.subcategoria?.trim();
+  if (sub && !nombre.toLowerCase().includes(sub.toLowerCase())) {
+    lineas.push(`Modelo: ${sub}`);
+  }
+  if (p.medidas?.trim()) lineas.push(`Medidas: ${p.medidas.trim()}`);
+  return lineas.join('\n');
+}
+
+/** Quita sufijos internos de SKU (p. ej. " · BOT-ADO-001") para que nunca se muestren al cliente en el PDF. */
+export function limpiarSkuDeDescripcion(texto: string): string {
+  return texto.replace(/\s*[·\-–]\s*(?:DEMO-)?[A-Z]{2,4}-(?:[A-Z]{2,4}-)?\d{3,}\b/g, '').trim();
+}

@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { mensajeError } from '../lib/errores';
 import { useAjuste } from '../lib/ajustes';
-import { etiquetaProducto } from '../lib/productos';
+import { descripcionCotizacionProducto, etiquetaProducto } from '../lib/productos';
 import { Button, CodeStamp, IconButton } from './ui/crm';
 import { SearchSelect } from './ui/SearchSelect';
 import { DateInput } from './ui/FormControls';
@@ -45,7 +45,7 @@ export function CotizacionModal({
   const { currentUser } = useAuth();
   const supabase = createClient();
   const { valor: cfgCot } = useAjuste('cotizaciones');
-  const observacionesInicial = [cfgCot.nota_pie || 'Cotización oficial emitida desde CRM Hormiglass', cfgCot.condiciones_comerciales]
+  const observacionesInicial = [cfgCot.nota_pie, cfgCot.condiciones_comerciales]
     .filter(Boolean)
     .join('\n');
 
@@ -190,7 +190,7 @@ export function CotizacionModal({
       updated[index] = {
         ...current,
         producto_catalogo_id: prod.id,
-        producto: `${etiquetaProducto(prod)} (${prod.unidad})${prod.codigo ? ` · ${prod.codigo}` : ''}`,
+        producto: descripcionCotizacionProducto(prod),
         precio_unitario: precio,
         total_item: totalItem,
       };
@@ -508,10 +508,10 @@ export function CotizacionModal({
                     )}
 
                     <textarea
-                      rows={2}
+                      rows={3}
                       value={item.producto}
                       onChange={(e) => handleItemChange(idx, 'producto', e.target.value)}
-                      placeholder="Descripción del producto o partida"
+                      placeholder="Descripción del producto o partida (ej. Color, Modelo, Medidas)"
                       aria-label={`Descripción del producto ${idx + 1}`}
                       className="hg-field-compact w-full resize-y"
                     />
@@ -586,7 +586,7 @@ export function CotizacionModal({
           {/* Condiciones */}
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block t-caption font-semibold text-ink">Plazo de entrega</label>
+              <label className="mb-1 block t-caption font-semibold text-ink">Disponibilidad</label>
               <input
                 type="text"
                 value={plazoEntrega}

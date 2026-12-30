@@ -23,4 +23,21 @@ test('Fase 2: verificación de plantilla de cotización sin SPECIMEN', () => {
   assert.ok(code.includes('0-000-8836639-5'), 'Debe incluir la cuenta corriente 0-000-8836639-5');
   assert.ok(code.includes('Banco Santander'), 'Debe incluir el Banco Santander');
   assert.ok(code.includes('comprobantes@hormiglass.cl'), 'Debe incluir el correo para comprobantes');
+
+  // 4. Etiqueta Disponibilidad (sin "Retraso disponible") y sin direcciones ficticias de respaldo
+  assert.equal(code.includes('Retraso disponible'), false, 'No debe existir la etiqueta Retraso disponible');
+  assert.ok(code.includes('Disponibilidad:'), 'Debe incluir la etiqueta Disponibilidad:');
+  assert.equal(code.includes('Pasaje Chipre 0318'), false, 'No debe incluir dirección ficticia Pasaje Chipre 0318');
+  assert.ok(code.includes('limpiarSkuDeDescripcion'), 'Debe sanear SKUs internos antes de imprimir');
+});
+
+test('CotizacionModal: al seleccionar catálogo usa descripción comercial sin SKU de proveedor', () => {
+  const modalCode = fs.readFileSync(path.resolve('components/CotizacionModal.tsx'), 'utf8');
+  assert.ok(modalCode.includes('descripcionCotizacionProducto(prod)'), 'Debe usar descripcionCotizacionProducto(prod)');
+  assert.equal(
+    modalCode.includes('` · ${prod.codigo}`'),
+    false,
+    'No debe concatenar el código SKU interno a la descripción de la cotización'
+  );
+  assert.ok(modalCode.includes('>Disponibilidad<'), 'El formulario debe rotular el campo como Disponibilidad');
 });

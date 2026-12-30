@@ -419,7 +419,7 @@ export default function ClienteDetailPage() {
         // 2. Fetch Quotes
         const { data: quotesData, error: quotesError } = await supabase
           .from('cotizaciones')
-          .select('*, items:cotizacion_items(*)')
+          .select('*, cliente:clientes(*), items:cotizacion_items(*)')
           .eq('cliente_id', currentCli.id)
           .order('created_at', { ascending: false });
         if (quotesError) console.warn('Ficha cliente: no se cargaron las cotizaciones:', mensajeError(quotesError));
@@ -1085,7 +1085,7 @@ export default function ClienteDetailPage() {
                           variant="subtle"
                           size="sm"
                           icon={Eye}
-                          onClick={() => setPreviewCotizacion(cot)}
+                          onClick={() => setPreviewCotizacion({ ...cot, cliente: cot.cliente || cliente })}
                         >
                           PDF
                         </Button>

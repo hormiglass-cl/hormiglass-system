@@ -4,6 +4,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import Image from 'next/image';
 import { Cotizacion } from '../lib/types';
+import { limpiarSkuDeDescripcion } from '../lib/productos';
 import { Printer, X, FileText, CheckCircle } from 'lucide-react';
 
 interface PdfPreviewModalProps {
@@ -90,10 +91,14 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
         return formatDateCL(d.toISOString());
       })();
 
-  const refCliente = cotizacion.referencia_cliente || cotizacion.cliente?.rut || '-';
-  const clienteNombre = cotizacion.cliente?.nombre || 'Cliente Registrado';
-  const clienteDireccion = cotizacion.cliente?.direccion || 'Pasaje Chipre 0318';
-  const clienteComuna = cotizacion.cliente?.comuna || 'Puente Alto';
+  const hasDescuento =
+    totals.descuentoTotal > 0 || items.some((it) => (Number(it.descuento_porcentaje) || 0) > 0);
+  const refCliente = cotizacion.referencia_cliente?.trim() || '';
+  const clienteNombre = cotizacion.cliente?.nombre?.trim() || 'Cliente';
+  const clienteDireccion = cotizacion.cliente?.direccion?.trim() || '';
+  const clienteComuna = cotizacion.cliente?.comuna?.trim() || '';
+  const disponibilidadTexto = cotizacion.plazo_entrega?.trim() || '';
+  const condicionesPagoTexto = cotizacion.condiciones_pago?.trim() || '';
 
   const handlePrint = () => {
     const printWindow = window.open('', '_blank');
@@ -108,7 +113,7 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
           <td>&nbsp;</td>
           <td>&nbsp;</td>
           <td>&nbsp;</td>
-          <td>&nbsp;</td>
+          ${hasDescuento ? '<td>&nbsp;</td>' : ''}
           <td>&nbsp;</td>
         </tr>
       `
@@ -123,21 +128,22 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
         const baseImp = it.total_item !== undefined && it.total_item !== 0
           ? Number(it.total_item)
           : Math.round(q * p * (1 - dto / 100));
+        const descLimpia = limpiarSkuDeDescripcion(it.producto || '');
 
         return `
         <tr>
-          <td class="col-desc">${escapeHtml(it.producto)}</td>
+          <td class="col-desc">${escapeHtml(descLimpia)}</td>
           <td class="col-iva">${totals.ivaPercent}%</td>
           <td class="col-pu">${formatCurrency(p)}</td>
           <td class="col-cant">${q}</td>
-          <td class="col-dto">${dto > 0 ? `${dto}%` : '-'}</td>
+          ${hasDescuento ? `<td class="col-dto">${dto > 0 ? `${dto}%` : '-'}</td>` : ''}
           <td class="col-base">${formatCurrency(baseImp)}</td>
         </tr>
       `;
       })
       .join('');
 
-    const commentText = cotizacion.comentario_publico || cotizacion.observaciones;
+    const commentText = (cotizacion.comentario_publico || cotizacion.observaciones || '').trim();
 
     const htmlContent = `
       <!DOCTYPE html>
@@ -300,10 +306,10 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
               border-bottom: none;
               height: 22px;
             }
-            .col-desc { text-align: left; width: 44%; white-space: pre-line; }
-            .col-iva { text-align: center; width: 8%; }
+            .col-desc { text-align: left; width: ${hasDescuento ? '44%' : '54%'}; white-space: pre-line; }
+            .col-iva { text-align: right; width: 8%; }
             .col-pu { text-align: right; width: 14%; }
-            .col-cant { text-align: center; width: 10%; }
+            .col-cant { text-align: right; width: 10%; }
             .col-dto { text-align: center; width: 10%; }
             .col-base { text-align: right; width: 14%; font-weight: normal; }
 
@@ -388,12 +394,9 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
               </div>
               <div class="top-right">
                 <div class="doc-title">
-                  Cotización N° ${escapeHtml(cotizacion.numero_cotizacion)}
+                  Cotización ${escapeHtml(cotizacion.numero_cotizacion)}
                 </div>
-                <div class="meta-line">
-                  <span class="meta-label">Ref. cliente :</span>
-                  <span class="meta-val">${escapeHtml(refCliente)}</span>
-                </div>
+                ${refCliente ? `<div class="meta-line"><span class="meta-label">Ref. cliente :</span><span class="meta-val">${escapeHtml(refCliente)}</span></div>` : ''}
                 <div class="meta-line">
                   <span class="meta-label">Fecha cotización :</span>
                   <span class="meta-val">${fechaCotizacion}</span>
@@ -413,9 +416,10 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                   <div class="company-name">Sociedad Inmobiliaria Hormiglass spa</div>
                   <div>RUT: 77.615.313-3</div>
                   <div>Giro: COMPRA, VENTA Y ALQUILER (EXCEPTO AMOBLADOS) DE INMUEBLES</div>
-                  <div style="margin-top: 4px;">Dirección: Portezuelo #1502</div>
-                  <div>Comuna: San Bernardo</div>
+                  <div style="margin-top: 4px;">Dirección: Portezuelo #1502, San Bernardo</div>
+                  <div>Teléfono: 2-27253725</div>
                   <div>Correo: hormiglass@gmail.com</div>
+                  <div>Web: www.hormiglass.cl</div>
                 </div>
               </div>
               <div class="entity-col-sep"></div>
@@ -423,8 +427,8 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                 <div class="entity-header-label">A</div>
                 <div class="box-a">
                   <div class="client-name">${escapeHtml(clienteNombre)}</div>
-                  <div>${escapeHtml(clienteDireccion)}</div>
-                  <div>${escapeHtml(clienteComuna)}</div>
+                  ${clienteDireccion ? `<div>${escapeHtml(clienteDireccion)}</div>` : ''}
+                  ${clienteComuna ? `<div>${escapeHtml(clienteComuna)}</div>` : ''}
                   ${cotizacion.cliente?.rut ? `<div style="margin-top: 6px;">RUT: ${escapeHtml(cotizacion.cliente.rut)}</div>` : ''}
                   ${cotizacion.cliente?.telefono ? `<div>Teléfono: ${escapeHtml(cotizacion.cliente.telefono)}</div>` : ''}
                 </div>
@@ -442,7 +446,7 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                   <th class="col-iva">IVA</th>
                   <th class="col-pu">P.U. (net)</th>
                   <th class="col-cant">Cantidad</th>
-                  <th class="col-dto">Dto.</th>
+                  ${hasDescuento ? '<th class="col-dto">Dto.</th>' : ''}
                   <th class="col-base">Base imp.</th>
                 </tr>
               </thead>
@@ -456,8 +460,8 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
             <div class="bottom-section">
               <div class="bottom-left">
                 ${commentText ? `<div class="comment-section">${escapeHtml(commentText)}</div>` : ''}
-                <div><strong>Retraso disponible:</strong> ${escapeHtml(cotizacion.plazo_entrega || 'Inmediato')}</div>
-                <div style="margin-top: 4px;"><strong>Términos de pago:</strong> ${escapeHtml(cotizacion.condiciones_pago || 'Acuse de recibo')}</div>
+                ${disponibilidadTexto ? `<div><strong>Disponibilidad:</strong> ${escapeHtml(disponibilidadTexto)}</div>` : ''}
+                ${condicionesPagoTexto ? `<div style="margin-top: 4px;"><strong>Términos de pago:</strong> ${escapeHtml(condicionesPagoTexto)}</div>` : ''}
 
                 <div class="transfer-box" style="margin-top: 12px; border: 1px solid #9ca3af; background-color: #f9fafb; border-radius: 3px; padding: 7px 10px; font-size: 9.5px; line-height: 1.35;">
                   <div style="font-weight: bold; color: #111827; text-transform: uppercase; font-size: 9px; margin-bottom: 2px;">Datos para transferencia bancaria:</div>
@@ -472,6 +476,7 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
               <div class="bottom-right">
                 <table class="totals-table">
                   <tbody>
+                    ${hasDescuento ? `
                     <tr>
                       <td class="label-col">Total neto antes del descuento</td>
                       <td class="val-col">${formatCurrency(totals.totalNetoAntesDescuento)}</td>
@@ -480,6 +485,7 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                       <td class="label-col">Descuento total</td>
                       <td class="val-col">${formatCurrency(totals.descuentoTotal)}</td>
                     </tr>
+                    ` : ''}
                     <tr>
                       <td class="label-col">Total (sin IVA)</td>
                       <td class="val-col">${formatCurrency(totals.totalSinIva)}</td>
@@ -580,12 +586,14 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
               </div>
               <div className="w-1/2 text-right space-y-0.5 text-[11px]">
                 <div className="text-[13px] font-bold mb-1.5 text-gray-900">
-                  Cotización N° {cotizacion.numero_cotizacion}
+                  Cotización {cotizacion.numero_cotizacion}
                 </div>
-                <div>
-                  <span className="text-gray-600">Ref. cliente :</span>{' '}
-                  <span className="font-normal">{refCliente}</span>
-                </div>
+                {refCliente && (
+                  <div>
+                    <span className="text-gray-600">Ref. cliente :</span>{' '}
+                    <span className="font-normal">{refCliente}</span>
+                  </div>
+                )}
                 <div>
                   <span className="text-gray-600">Fecha cotización :</span>{' '}
                   <span className="font-normal">{fechaCotizacion}</span>
@@ -605,9 +613,10 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                   <div className="font-bold text-gray-900">Sociedad Inmobiliaria Hormiglass spa</div>
                   <div className="text-gray-700">RUT: 77.615.313-3</div>
                   <div className="text-gray-700">Giro: COMPRA, VENTA Y ALQUILER (EXCEPTO AMOBLADOS) DE INMUEBLES</div>
-                  <div className="text-gray-700 pt-1">Dirección: Portezuelo #1502</div>
-                  <div className="text-gray-700">Comuna: San Bernardo</div>
+                  <div className="text-gray-700 pt-1">Dirección: Portezuelo #1502, San Bernardo</div>
+                  <div className="text-gray-700">Teléfono: 2-27253725</div>
                   <div className="text-gray-700">Correo: hormiglass@gmail.com</div>
+                  <div className="text-gray-700">Web: www.hormiglass.cl</div>
                 </div>
               </div>
 
@@ -615,8 +624,8 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                 <div className="text-[10px] text-gray-600 mb-1">A</div>
                 <div className="bg-white border border-gray-300 rounded p-2.5 space-y-0.5 min-h-[110px]">
                   <div className="font-bold text-gray-900">{clienteNombre}</div>
-                  <div className="text-gray-700">{clienteDireccion}</div>
-                  <div className="text-gray-700">{clienteComuna}</div>
+                  {clienteDireccion && <div className="text-gray-700">{clienteDireccion}</div>}
+                  {clienteComuna && <div className="text-gray-700">{clienteComuna}</div>}
                   {cotizacion.cliente?.rut && (
                     <div className="text-gray-700 pt-1.5">RUT: {cotizacion.cliente.rut}</div>
                   )}
@@ -637,11 +646,13 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
               <table className="w-full text-left border-collapse text-[10px]">
                 <thead>
                   <tr className="border-b border-gray-400 bg-white">
-                    <th className="p-2 border-r border-gray-400 font-normal w-[44%]">Descripción</th>
-                    <th className="p-2 border-r border-gray-400 font-normal text-center w-[8%]">IVA</th>
+                    <th className={`p-2 border-r border-gray-400 font-normal ${hasDescuento ? 'w-[44%]' : 'w-[54%]'}`}>Descripción</th>
+                    <th className="p-2 border-r border-gray-400 font-normal text-right w-[8%]">IVA</th>
                     <th className="p-2 border-r border-gray-400 font-normal text-right w-[14%]">P.U. (net)</th>
-                    <th className="p-2 border-r border-gray-400 font-normal text-center w-[10%]">Cantidad</th>
-                    <th className="p-2 border-r border-gray-400 font-normal text-center w-[10%]">Dto.</th>
+                    <th className="p-2 border-r border-gray-400 font-normal text-right w-[10%]">Cantidad</th>
+                    {hasDescuento && (
+                      <th className="p-2 border-r border-gray-400 font-normal text-center w-[10%]">Dto.</th>
+                    )}
                     <th className="p-2 font-normal text-right w-[14%]">Base imp.</th>
                   </tr>
                 </thead>
@@ -653,14 +664,17 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                     const baseImp = it.total_item !== undefined && it.total_item !== 0
                       ? Number(it.total_item)
                       : Math.round(q * p * (1 - dto / 100));
+                    const descLimpia = limpiarSkuDeDescripcion(it.producto || '');
 
                     return (
                       <tr key={idx} className="border-b border-dotted border-gray-400">
-                        <td className="p-2 border-r border-gray-400 text-gray-900 whitespace-pre-line">{it.producto}</td>
-                        <td className="p-2 border-r border-gray-400 text-center">{totals.ivaPercent}%</td>
+                        <td className="p-2 border-r border-gray-400 text-gray-900 whitespace-pre-line">{descLimpia}</td>
+                        <td className="p-2 border-r border-gray-400 text-right">{totals.ivaPercent}%</td>
                         <td className="p-2 border-r border-gray-400 text-right font-mono">{formatCurrency(p)}</td>
-                        <td className="p-2 border-r border-gray-400 text-center">{q}</td>
-                        <td className="p-2 border-r border-gray-400 text-center">{dto > 0 ? `${dto}%` : '-'}</td>
+                        <td className="p-2 border-r border-gray-400 text-right font-mono">{q}</td>
+                        {hasDescuento && (
+                          <td className="p-2 border-r border-gray-400 text-center">{dto > 0 ? `${dto}%` : '-'}</td>
+                        )}
                         <td className="p-2 text-right font-mono">{formatCurrency(baseImp)}</td>
                       </tr>
                     );
@@ -672,7 +686,7 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
                       <td className="p-2 border-r border-gray-400">&nbsp;</td>
                       <td className="p-2 border-r border-gray-400">&nbsp;</td>
                       <td className="p-2 border-r border-gray-400">&nbsp;</td>
-                      <td className="p-2 border-r border-gray-400">&nbsp;</td>
+                      {hasDescuento && <td className="p-2 border-r border-gray-400">&nbsp;</td>}
                       <td className="p-2">&nbsp;</td>
                     </tr>
                   ))}
@@ -683,19 +697,23 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
             {/* Bottom Conditions & Totals */}
             <div className="grid grid-cols-2 gap-4 mt-3">
               <div className="text-[10px] space-y-1.5 text-gray-800">
-                {(cotizacion.comentario_publico || cotizacion.observaciones) && (
+                {(cotizacion.comentario_publico || cotizacion.observaciones)?.trim() && (
                   <div className="mb-2 text-gray-700 text-[10.5px] whitespace-pre-line">
-                    {cotizacion.comentario_publico || cotizacion.observaciones}
+                    {(cotizacion.comentario_publico || cotizacion.observaciones)?.trim()}
                   </div>
                 )}
-                <div>
-                  <span className="font-bold">Retraso disponible:</span>{' '}
-                  <span>{cotizacion.plazo_entrega || 'Inmediato'}</span>
-                </div>
-                <div>
-                  <span className="font-bold">Términos de pago:</span>{' '}
-                  <span>{cotizacion.condiciones_pago || 'Acuse de recibo'}</span>
-                </div>
+                {disponibilidadTexto && (
+                  <div>
+                    <span className="font-bold">Disponibilidad:</span>{' '}
+                    <span>{disponibilidadTexto}</span>
+                  </div>
+                )}
+                {condicionesPagoTexto && (
+                  <div>
+                    <span className="font-bold">Términos de pago:</span>{' '}
+                    <span>{condicionesPagoTexto}</span>
+                  </div>
+                )}
 
                 {/* Recuadro Datos Transferencia Santander */}
                 <div className="mt-3 p-2 bg-gray-50 border border-gray-300 rounded text-[9.5px] space-y-0.5">
@@ -710,14 +728,18 @@ export function PdfPreviewModal({ cotizacion, onClose }: PdfPreviewModalProps) {
 
               <div className="space-y-3">
                 <div className="text-[10px] space-y-1 border-t border-transparent">
-                  <div className="flex justify-between py-0.5 text-gray-800">
-                    <span>Total neto antes del descuento</span>
-                    <span className="font-mono">{formatCurrency(totals.totalNetoAntesDescuento)}</span>
-                  </div>
-                  <div className="flex justify-between py-0.5 text-gray-800">
-                    <span>Descuento total</span>
-                    <span className="font-mono">{formatCurrency(totals.descuentoTotal)}</span>
-                  </div>
+                  {hasDescuento && (
+                    <>
+                      <div className="flex justify-between py-0.5 text-gray-800">
+                        <span>Total neto antes del descuento</span>
+                        <span className="font-mono">{formatCurrency(totals.totalNetoAntesDescuento)}</span>
+                      </div>
+                      <div className="flex justify-between py-0.5 text-gray-800">
+                        <span>Descuento total</span>
+                        <span className="font-mono">{formatCurrency(totals.descuentoTotal)}</span>
+                      </div>
+                    </>
+                  )}
                   <div className="flex justify-between py-0.5 text-gray-800">
                     <span>Total (sin IVA)</span>
                     <span className="font-mono">{formatCurrency(totals.totalSinIva)}</span>
